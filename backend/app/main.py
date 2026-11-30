@@ -30,7 +30,9 @@ from .services.meeting_auto import AutoProcessor
 from .services.meeting_store import MeetingStore
 from .services import speech_local
 from .services.radar_mail import Mailer
+from .services.radar_control import RadarControl
 from .services.radar_service import DEFAULT_DOMAINS, RadarService
+from .services.radar_store import make_store
 from .services.trends_service import TrendsService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -115,16 +117,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     radar_task: asyncio.Task[None] | None = None
     if settings.radar_enabled:  # one research run a day; reports are small public-news JSON files
         mailer = None
-        if settings.radar_mail_from and settings.radar_mail_to and settings.tenant_id and settings.client_id and settings.client_secret:
+        if settings.radar_mail_from and settings.tenant_id and settings.client_id and settings.client_secret:  # the people come from the control panel (or RADAR_MAIL_TO)
             mailer = Mailer(
                 settings.tenant_id, settings.client_id, settings.client_secret, settings.radar_mail_from, list(settings.radar_mail_to),
                 app.state.http, settings.radar_page_url,
             )
+        radar_store = make_store(settings.radar_dir, settings.database_url)
+        radar_control = RadarControl(radar_store, settings.radar_hours, list(settings.radar_mail_to))
         app.state.radar = RadarService(
             app.state.claude, settings.radar_model, settings.radar_dir, settings.radar_hours, settings.radar_tz,
             {"watchlist": settings.radar_watchlist, "domains": settings.radar_domains or DEFAULT_DOMAINS, "languages": settings.radar_languages, "platforms": settings.radar_platforms,
              "role": settings.radar_role, "skill": settings.radar_skill, "stack": settings.radar_stack},
-            mailer,
+            mailer, control=radar_control,
         )
         radar_task = asyncio.create_task(app.state.radar.run_forever())
     try:

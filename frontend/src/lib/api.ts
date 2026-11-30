@@ -102,7 +102,7 @@ export interface MeetingsStatus { enabled: boolean; speech: boolean; ffmpeg: boo
 export interface RadarSource { source_type?: string; title?: string; url: string; published_or_updated?: string | null; key_finding?: string; credibility?: string }
 export interface RadarProblem {
   rank: number; title: string; technology?: string; problem_type?: string; severity?: string; confidence?: string; evidence_strength?: string;
-  domain?: string; people_asked?: string; community_answer?: string; problem_summary?: string; why_important_today?: string; symptoms?: string[]; root_cause?: string; affected_versions_or_services?: string;
+  domain?: string; where_it_happens?: string; app_idea?: string; people_asked?: string; community_answer?: string; problem_summary?: string; why_important_today?: string; symptoms?: string[]; root_cause?: string; affected_versions_or_services?: string;
   problem_sources?: RadarSource[]; solution_sources?: RadarSource[]; sources?: RadarSource[];
   recommended_action?: { summary?: string; steps?: string[]; code_or_config?: string | null; risks?: string[]; verification_steps?: string[] };
   alternative_workarounds?: { summary?: string; when_to_use?: string; source_url?: string }[];
@@ -117,6 +117,11 @@ export interface RadarSearch { status: "running" | "done" | "error"; query: stri
 export interface RadarStatus {
   running: boolean; startedAt: string | null; error: string; timezone: string; watchlist: string; currentKey: string; hasCurrent: boolean; nextRun: string;
   domains: string[]; schedule: { slot: string; hour: number }[]; keys: { key: string; date: string; slot: string }[]; email: { on: boolean; to: string[] };
+}
+export interface RadarKind { id: string; name: string; note: string; pattern: string; where: string; app: string; image: boolean; added: string }
+export interface RadarControlState {
+  isAdmin: boolean; hours: number[]; mailOn: boolean; mailTo: string[]; language: string; mailReady: boolean; kinds: RadarKind[];
+  jobs: { id: string; status: "running" | "done" | "error"; name: string; error: string }[]; timezone: string; storage: string; nextRun: string; missed: string[]; running: boolean;
 }
 export interface RadarOverview { status: RadarStatus; report: RadarReport | null }
 export interface ExcelLink { available: boolean; url: string }
@@ -196,6 +201,13 @@ export const api = {
     request<{ id: string }>("/api/radar/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, domain }) }),
   radarSearchState: (id: string) => request<RadarSearch>(`/api/radar/search/${id}`),
   radarReport: (key: string) => request<RadarReport>(`/api/radar/${key}`),
+  radarControl: () => request<RadarControlState>("/api/radar/control/settings"),
+  radarControlSave: (body: { hours: number[]; mail_to: string[]; mail_on: boolean; language: string }) =>
+    request<RadarControlState>("/api/radar/control/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  radarKindAdd: (body: { name: string; text: string; image_b64: string; mime: string }) =>
+    request<{ id: string }>("/api/radar/control/kinds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  radarKindDelete: (id: string) => request<void>(`/api/radar/control/kinds/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  radarRun: () => request<{ status: string }>("/api/radar/control/run", { method: "POST" }),
   excelLink: () => request<ExcelLink>("/api/meetings/excel"),
   setExcelLink: (url: string) =>
     request<ExcelLink>("/api/meetings/excel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) }),

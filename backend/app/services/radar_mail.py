@@ -127,11 +127,16 @@ def _card(p: dict[str, Any]) -> str:
         for w in (p.get("alternative_workarounds") or [])
         if isinstance(w, dict) and w.get("summary")
     )
-    problem_extra = facts([("Who is affected", p.get("affected_versions_or_services")), ("Root cause", p.get("root_cause"))]) + lst("SYMPTOMS", p.get("symptoms"), "•", "#b42318")
+    problem_extra = facts([("Where it happens", p.get("where_it_happens")), ("Who is affected", p.get("affected_versions_or_services")), ("Root cause", p.get("root_cause"))]) + lst("SYMPTOMS", p.get("symptoms"), "•", "#b42318")
     solution_extra = (
         lst("CHECK IT WORKED", a.get("verification_steps"), "✓", "#067647")
         + lst("WATCH OUT", a.get("risks"), "⚠", "#b54708")
         + (f'<div style="{label_css}">OTHER WORKAROUNDS</div>{alt}' if alt else "")
+        + (
+            '<div style="margin-top:10px;padding:8px 11px;background:#eff4ff;border:1px solid #c7d7fe;border-radius:6px;font-size:13px;line-height:1.5;color:#1d2939">'
+            f'<b style="color:#3538cd">&#128161; App idea:</b> {_e(p.get("app_idea"))}</div>'
+            if p.get("app_idea") else ""
+        )
     )
     return (
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px;border:1px solid #d0d5dd;border-radius:10px;background:#ffffff"><tr><td style="padding:16px 18px">'
@@ -245,7 +250,7 @@ def render(report: dict[str, Any], page_url: str = "") -> str:
         )
     parts.append(
         '<tr><td style="background:#101828;border-radius:0 0 12px 12px;padding:14px 24px;font-size:11px;line-height:1.5;color:#98a2b3">'
-        "Researched by Claude from public web sources: official docs, GitHub, Stack Overflow, Reddit, X, Hacker News, Medium and more. "
+        "Researched by Claude from public web sources: official docs, GitHub, Stack Overflow, Reddit, X, Hacker News, Medium, news sites and more. "
         "Community answers are reports from people, not guarantees. Check a fix before using it in production.</td></tr>"
         "</table></td></tr></table></body></html>"
     )

@@ -63,6 +63,7 @@ class Settings:
     claude_switch_percent: int = 90  # CLAUDE_SWITCH_PERCENT: move to the next account when the 5-hour or weekly limit reaches this
     default_claude_account: str = ""  # DEFAULT_CLAUDE_ACCOUNT: which pool account is active after a restart
     radar_dir: str = ""
+    database_url: str = ""  # a free Postgres (Neon): the radar keeps its reports and settings there, so a restart never loses them
     radar_watchlist: str = "FastAPI, React, Vite, TypeScript, Python, Docker, Render, Azure DevOps, Microsoft Graph API, Microsoft Entra ID (MSAL), Claude API and Claude Code"
     radar_domains: str = ""  # comma-separated domains the radar covers and the search box offers ("" = the built-in broad list)
     radar_languages: str = "Python, TypeScript"
@@ -220,6 +221,7 @@ def get_settings() -> Settings:
         radar_mail_to=tuple(a.strip() for a in os.getenv("RADAR_MAIL_TO", "").split(",") if re.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+", a.strip())),
         radar_page_url=os.getenv("RADAR_PAGE_URL", "").strip(),
         radar_tz=os.getenv("RADAR_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata",
+        database_url=os.getenv("DATABASE_URL", "").strip(),
         radar_dir=_usable(_dir("RADAR_DIR", str(PROJECT_ROOT / "data" / "radar")), "radar"),
         radar_watchlist=os.getenv("RADAR_WATCHLIST", "").strip() or Settings.radar_watchlist,
         radar_domains=os.getenv("RADAR_DOMAINS", "").strip(),

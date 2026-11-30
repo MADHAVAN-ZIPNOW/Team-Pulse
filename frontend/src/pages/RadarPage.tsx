@@ -3,6 +3,7 @@ import { api, type RadarProblem, type RadarReport, type RadarSearch, type RadarS
 import { useAsync } from "../hooks/useAsync";
 import { useMedia } from "../hooks/useMedia";
 import { ErrorState, Spinner } from "../components/common";
+import { RadarControlPanel } from "../components/RadarControlPanel";
 import { formatWhen } from "../lib/time";
 
 // The page always fits the screen: nothing scrolls. Each problem is one "page" with the problem on the left and the solution on
@@ -96,6 +97,7 @@ function Page({ p, half }: { p: RadarProblem; half: 0 | 1 | null }) {
           {p.people_asked && <p className="mt-1.5 line-clamp-2 rounded border border-red-900/40 bg-white px-2.5 py-1.5 text-[13px] italic leading-snug text-slate-300">“{p.people_asked}”</p>}
           <p className="mt-1.5 line-clamp-4 text-[14px] leading-relaxed text-slate-200">{p.problem_summary || p.why_important_today}</p>
           {p.root_cause && <p className="mt-1.5 line-clamp-2 text-[13px] text-slate-300"><strong className="text-slate-100">Cause: </strong>{p.root_cause}</p>}
+          {p.where_it_happens && <p className="mt-1 line-clamp-1 text-[13px] text-slate-300"><strong className="text-slate-100">Where: </strong>{p.where_it_happens}</p>}
           {p.affected_versions_or_services && <p className="mt-1 line-clamp-1 text-[13px] text-slate-300"><strong className="text-slate-100">Affected: </strong>{p.affected_versions_or_services}</p>}
           <Short title="Symptoms" items={p.symptoms} max={3} clamp="line-clamp-1" />
           <Sources title="Where Claude saw this problem" items={p.problem_sources ?? p.sources} empty="No page was recorded." />
@@ -108,6 +110,7 @@ function Page({ p, half }: { p: RadarProblem; half: 0 | 1 | null }) {
           <Short title="Steps" items={a?.steps} ordered max={4} />
           {a?.code_or_config && <pre className="mt-2 max-h-24 overflow-hidden rounded bg-slate-950 p-2 text-[12px] leading-snug text-slate-200">{a.code_or_config}</pre>}
           <Short title="Risks" items={a?.risks} max={2} clamp="line-clamp-1" />
+          {p.app_idea && <p className="mt-2 line-clamp-3 rounded border border-sky-900/40 bg-sky-950/30 px-2.5 py-1.5 text-[13px] leading-snug text-slate-200"><strong className="text-sky-300">💡 App idea: </strong>{p.app_idea}</p>}
           <Sources title="Where Claude found this fix" items={p.solution_sources} empty="No page gave this fix: it is Claude's own suggestion. Test it before production use." />
         </section>}
       </div>
@@ -123,6 +126,7 @@ export function RadarPage() {
   const [half, setHalf] = useState<0 | 1>(0); // narrow screens: 0 = the problem, 1 = its solution
   const wide = useMedia("(min-width: 1024px)");
   const [err, setErr] = useState<string | null>(null);
+  const [showControl, setShowControl] = useState(false);
   const status: RadarStatus | undefined = overview.data?.status;
 
   // ---- search: a person types a problem or picks a domain; Claude researches it now and the result opens as its own page set
@@ -220,9 +224,10 @@ export function RadarPage() {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <div className="min-w-0">
             <h1 className="text-lg font-semibold leading-tight text-slate-100">Problem Radar</h1>
-            <p className="truncate text-[12px] text-slate-500" title={status.domains.join(", ")}>Everyday problems and their fixes, from Reddit, X, Stack Overflow, Hacker News, Medium, GitHub and official docs · {status.domains.length} domains</p>
+            <p className="truncate text-[12px] text-slate-500" title={status.domains.join(", ")}>Everyday problems and their fixes, from Reddit, X, Stack Overflow, Hacker News, Medium, GitHub, news sites and official docs · {status.domains.length} domains</p>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-2">
+            <button onClick={() => setShowControl(true)} className="h-9 rounded border border-slate-700 px-3 text-sm font-semibold text-slate-200 hover:bg-slate-950" title="E-mail times, who gets it, and what kinds of problem to look for">⚙ Control</button>
             <div className="flex overflow-hidden rounded border border-slate-700" role="tablist" aria-label="Today's reports">
               {todays.map((t) => {
                 const active = report?.key === t.key;
@@ -264,6 +269,7 @@ export function RadarPage() {
         </p>
       </header>
 
+      {showControl && <RadarControlPanel onClose={() => setShowControl(false)} />}
       {searching && (
         <p role="status" className="flex shrink-0 items-center gap-2 bg-sky-950 px-4 py-1 text-[13px] text-sky-300">
           <span className="h-3 w-3 animate-spin rounded-full border-2 border-sky-300/40 border-t-sky-600" />
