@@ -255,6 +255,22 @@ async def retry_job(request: Request, jid: str, session: Annotated[Session, Depe
     return {k: v for k, v in job.items() if k != "events"}
 
 
+@router.delete("/jobs/{jid}", dependencies=[Depends(require_same_origin)])
+async def delete_job(request: Request, jid: str, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, str]:
+    """Delete a request from the list. Only the person who asked (or an admin) can."""
+    from .claude_routes import is_admin
+
+    st = _store(request)
+    job = _job(st, jid)
+    if job["by"] != _me(session) and not is_admin(session, settings):
+        raise HTTPException(status_code=403, detail="Only the person who asked, or an admin, can delete this.")
+    try:
+        st.delete(jid)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
 @router.post("/jobs/{jid}/cancel", dependencies=[Depends(require_same_origin), Depends(get_current_session)])
 async def cancel_job(request: Request, jid: str) -> dict[str, Any]:
     st = _store(request)

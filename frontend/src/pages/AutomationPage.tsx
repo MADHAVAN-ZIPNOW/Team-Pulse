@@ -62,6 +62,10 @@ function Request({ job }: { job: AutoJob }) {
         {(job.state === "failed" || job.state === "cancelled") && (
           <button onClick={() => api.autoRetry(job.id).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-sky-600 px-4 py-1 text-xs font-bold text-white" title="Continue from where it stopped; what is done and what you approved is reused">↻ Retry</button>
         )}
+        {job.state !== "working" && (
+          <button onClick={() => { if (window.confirm("Delete this request from the list? Nothing already made in Azure DevOps or GitHub is removed.")) void api.autoDelete(job.id).then(() => window.dispatchEvent(new Event("auto-reload"))); }}
+            className="rounded-lg border border-red-300 px-3 py-1 text-xs font-semibold text-red-600" title="Remove this request from the list">🗑 Delete</button>
+        )}
         {(job.state === "queued" || job.state === "working") && (
           <button onClick={() => api.autoCancel(job.id).then(() => window.dispatchEvent(new Event("auto-reload")))} className="underline">Cancel</button>
         )}

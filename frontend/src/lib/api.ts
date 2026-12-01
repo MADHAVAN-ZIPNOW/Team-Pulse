@@ -248,6 +248,7 @@ export const api = {
     request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ yes }) }),
   autoRetry: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   autoPr: (id: string, pr: number, doIt: "accept" | "decline") => request<{ status: string }>(`/api/automation/jobs/${encodeURIComponent(id)}/pr/${pr}/${doIt}`, { method: "POST" }),
+  autoDelete: (id: string) => request<{ status: string }>(`/api/automation/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   autoCancel: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   autoWorkers: () => request<{ workers: AutoWorker[]; enabled: boolean; isAdmin?: boolean }>("/api/automation/status"),
   autoSwitch: (enabled: boolean) => request<{ enabled: boolean }>("/api/automation/switch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) }),

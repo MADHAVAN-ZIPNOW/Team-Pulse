@@ -292,6 +292,20 @@ class AutomationStore:
             job["live"] = {"prs": clean, "at": time.time()}
             self.store.put(f"job_{jid}", job)
 
+    def delete(self, jid: str) -> None:
+        """Remove a request from the list (the history on this page only; nothing already made in Azure DevOps or GitHub is touched).
+        A request that is being worked on must be cancelled first."""
+        with self._lock:
+            job = self.get(jid)
+            if job is None:
+                raise KeyError(jid)
+            if job["state"] == "working":
+                raise ValueError("Claude is working on this one. Cancel it first, then delete it.")
+            idx = self.store.get(INDEX) or {"ids": []}
+            idx["ids"] = [i for i in idx.get("ids", []) if i != jid]
+            self.store.put(INDEX, idx)
+            self.store.delete(f"job_{jid}")
+
     def cancel(self, jid: str) -> dict[str, Any]:
         with self._lock:
             job = self.get(jid)

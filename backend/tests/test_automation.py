@@ -529,3 +529,23 @@ def test_only_an_admin_can_accept_or_decline_and_the_worker_receives_it(tmp_path
     got = c.post(f"/api/automation/worker/jobs/{j['id']}/pr-actions", headers={"X-Worker-Token": "t0k"}).json()["actions"]
     assert [(a["pr"], a["do"]) for a in got] == [(285, "accept")]
     assert c.post(f"/api/automation/worker/jobs/{j['id']}/pr-actions", headers={"X-Worker-Token": "t0k"}).json()["actions"] == []   # taken once
+
+
+def test_a_request_can_be_deleted_by_its_owner_but_not_while_working(tmp_path):
+    app = FastAPI()
+    app.include_router(automation_routes.router)
+    st = make(tmp_path)
+    app.state.automation = st
+    me = {"who": "a@x.com"}
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(worker_token="t0k", admin_users=())
+    app.dependency_overrides[get_current_session] = lambda: SimpleNamespace(user=SimpleNamespace(email=me["who"], name="A"))
+    c = TestClient(app)
+    j = st.create("auto", "calculator", "a@x.com")
+    me["who"] = "b@x.com"
+    assert c.delete(f"/api/automation/jobs/{j['id']}").status_code == 403                  # somebody else's request
+    me["who"] = "a@x.com"
+    st.claim("pc", "a@x.com")
+    assert c.delete(f"/api/automation/jobs/{j['id']}").status_code == 409                  # being worked on: cancel first
+    st.cancel(j["id"])
+    assert c.delete(f"/api/automation/jobs/{j['id']}").status_code == 200
+    assert st.list() == [] and c.delete(f"/api/automation/jobs/{j['id']}").status_code == 404

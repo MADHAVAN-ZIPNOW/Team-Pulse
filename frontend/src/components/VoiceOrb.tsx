@@ -14,7 +14,7 @@ interface Rec {
 }
 const Ctor: (new () => Rec) | undefined = typeof window !== "undefined" ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition : undefined;
 
-const PAUSE_MS = 1400;           // this long without a word after you spoke = you are done (fast)
+const PAUSE_MS = 3200;           // this long without a word after you spoke = you are done (long enough to think mid-sentence; it must never cut you off)
 const TAMIL = /[஀-௿]/;
 const YES = /^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|do it|approve|approved|confirm|start|proceed|ஆம்|சரி|செய்|தொடங்கு)/i;
 const NO = /^\W*(no|nope|cancel|stop|don'?t|do not|reject|never mind|வேண்டாம்|இல்லை|நிறுத்து)/i;

@@ -64,25 +64,34 @@ def main() -> int:
         brain.account, brain.on_limit = server.claude_account, server.claude_limit
     cfg = Config()
     az = Azdo(cfg.org)
-    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval)
+    serving = [""]                                 # the person whose job is running now: only their Stop button stops it
+    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, serving[0] or me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval)
     me = ""
     while not me:                                  # `az` can be slow or signed out for a moment: wait, never run as nobody
         me = az.me()
         if not me:
             print("Waiting for the Azure sign-in (az login) ...", file=sys.stderr)
             time.sleep(30)
+    people = [me] + [u.strip().lower() for u in os.getenv("WORKER_ALSO", "").split(",") if u.strip() and u.strip().lower() != me.lower()]   # other people this PC also works for (WORKER_ALSO in worker/.env)
     extra = [p.strip() for p in os.getenv("WATCH_PROJECTS", "").split(",") if p.strip()]   # normally empty: only projects Claude created are watched
     print(f"Worker {NAME} for {me} -> {server.URL}; projects Claude created are watched, old projects ({', '.join(sorted(VOICE_ONLY))}) are voice-only; project folders in {cfg.home}")
     last_watch = 0.0
     while True:
         try:
-            if not server.ping(NAME, me):  # the person has not pressed Start (or pressed Stop): do nothing at all
+            on = [u for u in people if server.ping(NAME, u)]   # people who pressed Start (each is shown "Claude online" while this PC runs)
+            if not on:                     # nobody has pressed Start (or all pressed Stop): do nothing at all
                 time.sleep(EVERY)
                 continue
-            job = server.claim(NAME, me)
+            job = None
+            for u in on:
+                job = server.claim(NAME, u)
+                if job:
+                    serving[0] = u
+                    break
             if job:
                 print("job", job["id"], job["kind"])
                 engine.handle(job, server.reporter(job["id"]))
+                serving[0] = ""
                 continue
             engine.follow(server.reporter)
             watched = [p for p in dict.fromkeys(engine.owned() + extra) if p.lower() not in VOICE_ONLY]
