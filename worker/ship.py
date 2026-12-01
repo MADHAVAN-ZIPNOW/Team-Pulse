@@ -105,7 +105,7 @@ class Render:
         owner = self._call("GET", "/owners?limit=1")[0]["owner"]["id"]
         r = self._call("POST", "/services", {
             "type": "web_service", "name": name, "ownerId": owner, "repo": repo_url, "branch": branch, "autoDeploy": "yes",
-            "serviceDetails": {"runtime": "docker", "plan": os.getenv("RENDER_PLAN", "free"), "region": os.getenv("RENDER_REGION", "oregon"),
+            "serviceDetails": {"runtime": "docker", "plan": "free"   # always the free plan: Claude never creates anything that costs money, "region": os.getenv("RENDER_REGION", "oregon"),
                                "envSpecificDetails": {"dockerfilePath": "./Dockerfile", "dockerContext": "."}},
         })
         s = r["service"]
@@ -199,7 +199,7 @@ class ShipMixin:
             rep.event("step", f"{name} already has the Render service {svc['name']}, so Claude redeploys that one.")
             rn.deploy(svc["id"])
         else:
-            self.confirm("Render", f"I will create a new Render web service named {name} from {rec['url']} and deploy it. It runs on Render's {os.getenv('RENDER_PLAN', 'free')} plan. Nothing is created until you approve.", rep)
+            self.confirm("Render", f"I will create a new Render web service named {name} from {rec['url']} and deploy it. It runs on Render's FREE plan, so it costs nothing (it sleeps when nobody uses it and wakes in about a minute). Nothing is created until you approve.", rep)
             svc = rn.create(name, rec["clone"])
             rep.event("step", f"Created the Render service {svc['name']}. Render is building it now.")
         rec["render_id"], rec["render_url"] = svc["id"], svc.get("url", "")
