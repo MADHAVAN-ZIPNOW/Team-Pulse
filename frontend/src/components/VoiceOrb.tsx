@@ -250,11 +250,21 @@ export function VoiceOrb({ onSent, onStarted, running, active = true }: { onSent
     const tamil = TAMIL.test(text) || detected.current === "ta";
     // 1) a real, fast answer: Claude replies to chat directly, or says in its own words what it will do for work (in the language you spoke)
     let en = "", ta = "", task = true;
-    try { const t = await api.autoTalk(text); en = t.reply; ta = t.reply_ta ?? ""; task = t.task; }
-    catch (e) {                                   // say the real reason, never a made-up "I will work on that"
+    let failure: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {       // the server may be waking up: one more try before giving up
+      try { const t = await api.autoTalk(text); en = t.reply; ta = t.reply_ta ?? ""; task = t.task; failure = null; break; }
+      catch (e) {
+        failure = e;
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500) break;     // a refusal (sign-in, limit) will not change by waiting
+        await new Promise((r) => window.setTimeout(r, 2500));
+      }
+    }
+    if (failure) {                                      // say the real reason, never a made-up "I will work on that"
       task = false;
-      if (e instanceof ApiError && e.status === 401) { en = "Your sign-in expired. Refresh the page and sign in again."; ta = "உங்கள் உள்நுழைவு காலாவதியானது. பக்கத்தை மீண்டும் ஏற்றி உள்நுழையவும்."; }
-      else { en = "Sorry, I could not reach the server just now. Please say it again."; ta = "மன்னிக்கவும், இப்போது சர்வரை அடைய முடியவில்லை. மீண்டும் சொல்லுங்கள்."; }
+      const status = failure instanceof ApiError ? failure.status : 0;
+      if (status === 401) { en = "Your sign-in expired. Refresh the page and sign in again."; ta = "உங்கள் உள்நுழைவு காலாவதியானது. பக்கத்தை மீண்டும் ஏற்றி உள்நுழையவும்."; }
+      else if (status === 429) { en = "Too many requests. Wait a moment and say it again."; ta = "அதிக கோரிக்கைகள். சற்று காத்திருந்து மீண்டும் சொல்லுங்கள்."; }
+      else { en = `Sorry, the server did not answer (${status || "no connection"}). Please say it again.`; ta = `மன்னிக்கவும், சர்வர் பதிலளிக்கவில்லை (${status || "இணைப்பு இல்லை"}). மீண்டும் சொல்லுங்கள்.`; }
     }
     setPhase("sent");
     window.setTimeout(() => setPhase((p) => (p === "sent" ? "idle" : p)), 2500);
