@@ -75,6 +75,10 @@ class SwitchBody(BaseModel):
     enabled: bool
 
 
+class ApproveBody(BaseModel):
+    yes: bool
+
+
 class FinishBody(BaseModel):
     ok: bool = True
     text: str = Field(default="", max_length=4000)
@@ -201,6 +205,19 @@ async def talk(request: Request, body: TalkBody) -> dict[str, Any]:
 @router.get("/jobs/{jid}", dependencies=[Depends(get_current_session)])
 async def one_job(request: Request, jid: str) -> dict[str, Any]:
     return _job(_store(request), jid)
+
+
+@router.post("/jobs/{jid}/approve", dependencies=[Depends(require_same_origin)])
+async def approve_job(request: Request, jid: str, body: ApproveBody, session: Annotated[Session, Depends(get_current_session)]) -> dict[str, Any]:
+    """Yes or no to what Claude showed before it changes a real project. Only the person who asked can answer."""
+    st = _store(request)
+    job = _job(st, jid)
+    if job["by"] != _me(session):
+        raise HTTPException(status_code=403, detail="Only the person who asked can answer this.")
+    try:
+        return {k: v for k, v in st.approve(jid, body.yes).items() if k != "events"}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/jobs/{jid}/cancel", dependencies=[Depends(require_same_origin), Depends(get_current_session)])

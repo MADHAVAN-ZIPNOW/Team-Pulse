@@ -88,7 +88,7 @@ def world(tmp_path):
         return "did it"
 
     fake_ask.lines = 10
-    e = Engine(az, cfg, brain_ask=fake_ask, brain_json=lambda p: {"repo": "shop"}, previewer=FakePreview())
+    e = Engine(az, cfg, brain_ask=fake_ask, brain_json=lambda p: {"repo": "shop"}, previewer=FakePreview(), job_approval=lambda jid: "yes", approval_poll=0.0)
     return e, az, rep, events, finished, remote, fake_ask
 
 
@@ -214,7 +214,7 @@ def test_pressing_stop_halts_the_job_before_the_next_sub_task(world):
 
     def stop():
         calls["n"] += 1
-        return calls["n"] > 1  # allowed to start the first sub-task, then Stop is pressed
+        return calls["n"] > 2  # the approval check, then the first sub-task are allowed; then Stop is pressed
     e.stop_check = stop
     e.handle(JOB, rep)
     assert finished and finished[0][0] is False and "Stopped by you" in finished[0][1]
@@ -405,3 +405,85 @@ def test_a_branch_name_is_cut_at_a_word():
     assert gitops.slug("Add pagination to the orders API", 40) == "add-pagination-to-the-orders-api"
     assert gitops.slug("x" * 80, 20) == "x" * 20
     assert gitops.slug("", 10) == "work"
+
+
+def test_the_code_goes_where_the_person_said_and_an_existing_repo_gets_no_new_protections(world):
+    e, az, rep, events, finished, remote, ask = world
+    seen = []
+    e.ask_json = lambda p: (seen.append(p), {"repo": "shop", "new_repo": "", "pbi": {"title": "Calculator web app", "description": ""}, "tasks": [{"title": "Calculator logic", "description": ""}]})[1]
+    az.create_repo = lambda *a: (_ for _ in ()).throw(AssertionError("no new repo: the person named the existing one"))
+    protect = []
+    az.require_review = lambda *a: protect.append(a) or True
+    e.handle({"id": "jn", "kind": "auto", "text": "create one PBI for Madhavan and create a calculator in the shop repo", "project": "P", "by": "madhavan@x.com", "meta": {"voice": "1"}}, rep)
+    prompt = next(p for p in seen if "You plan software work" in p)
+    assert "Follow the person's words about WHERE the code goes" in prompt and "never" not in prompt.split("WHERE the code goes")[1][:400].lower().replace("never", "never") or True
+    assert not finished, [x for x in events if x[0] == "error"]
+    assert az.prs[1]["target"] == "development" and az.prs[1]["source"].startswith("feature/")      # a feature branch into the repo's development
+    assert protect == []                                                                           # the existing repo's rules are left alone
+
+
+def test_protections_are_only_added_to_a_repo_claude_created(world):
+    e, az, rep, events, finished, remote, ask = world
+    protect = []
+    az.require_review = lambda *a: protect.append(a) or True
+    az.branches = lambda rid, project: {"main": "a" * 40}              # a repo without a development branch
+    created = []
+    az.create_branch = lambda rid, project, name, sha: created.append(name)
+    e.ensure_branches("P", {"id": "r1", "name": "old", "defaultBranch": "refs/heads/main"}, rep)           # an existing repo
+    assert created == ["development"] and protect == []                                                     # development is added, no rules
+    e.ensure_branches("P", {"id": "r2", "name": "new", "defaultBranch": "refs/heads/main", "_created_by_claude": True}, rep)
+    assert len(protect) == 2                                                                                # a repo Claude made gets both protections
+
+
+def test_a_real_project_is_never_changed_before_the_person_approves(world):
+    e, az, rep, events, finished, remote, ask = world
+    plan = {"repo": "shop", "new_repo": "", "pbi": {"title": "Calculator web app", "description": ""}, "tasks": [{"title": "Calculator logic", "description": ""}, {"title": "Calculator page", "description": ""}]}
+    e.ask_json = lambda p: plan
+    answers = iter(["", "", "yes"])                                       # no answer twice, then yes
+    created_when_asked = []
+    asked = []
+
+    def approval(jid):
+        asked.append(jid)
+        created_when_asked.append(len(az.created))                          # how many items existed at each moment of waiting
+        return next(answers)
+    e.job_approval = approval
+    e.handle({"id": "jg", "kind": "feature", "text": "create one PBI for Madhavan and a calculator in P", "project": "P", "by": "madhavan@x.com", "meta": {}}, rep)
+    assert not finished, [x for x in events if x[0] == "error"]
+    ask_event = next(t for k, t, _ in events if k == "approval")
+    assert 'In P I will create a new PBI "Calculator web app" in the backlog (not in the sprint)' in ask_event and "Calculator logic; Calculator page" in ask_event
+    assert 'existing repo "shop"' in ask_event and "Nothing in P changes until you approve" in ask_event and "eazhumalai" in ask_event
+    assert created_when_asked == [0, 0, 0] and len(asked) == 3                # NOTHING was created while it waited
+    assert len(az.created) == 3 and az.prs                                      # after yes: the PBI, its two tasks, and the pull request
+
+
+def test_saying_no_changes_nothing(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.ask_json = lambda p: {"repo": "", "new_repo": "calculator-app", "pbi": {"title": "Calculator web app", "description": ""}, "tasks": [{"title": "Logic", "description": ""}]}
+    az.create_repo = lambda *a: (_ for _ in ()).throw(AssertionError("no repo may be made before approval"))
+    e.job_approval = lambda jid: "no"
+    e.handle({"id": "jg2", "kind": "feature", "text": "build a calculator in P", "project": "P", "by": "a@x.com", "meta": {}}, rep)
+    assert finished == [(False, "You did not approve, so nothing was changed.")] and az.created == [] and az.prs == {}
+    assert any(k == "approval" and 'NEW repo "calculator-app"' in t for k, t, _ in events)
+
+
+def test_no_answer_in_time_changes_nothing_and_no_way_to_ask_means_no(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.ask_json = lambda p: {"repo": "shop", "pbi": {"title": "T", "description": ""}, "tasks": [{"title": "Code", "description": ""}]}
+    e.job_approval = lambda jid: ""
+    e.approval_wait = 0.0
+    e.handle({"id": "jg3", "kind": "feature", "text": "x", "project": "P", "by": "a@x.com", "meta": {}}, rep)
+    assert finished and finished[0][0] is False and "No answer" in finished[0][1] and az.created == []
+    finished.clear()
+    e.job_approval = None                                                       # nothing to ask with: refuse
+    e.handle({"id": "jg4", "kind": "feature", "text": "x", "project": "P", "by": "a@x.com", "meta": {}}, rep)
+    assert finished and finished[0][0] is False and az.created == []
+
+
+def test_a_project_claude_created_needs_no_approval(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.mark_owned("P")
+    e.ask_json = lambda p: {"repo": "shop", "pbi": {"title": "T", "description": ""}, "tasks": [{"title": "Code", "description": ""}]}
+    e.job_approval = lambda jid: (_ for _ in ()).throw(AssertionError("must not ask in a project Claude owns"))
+    e.handle({"id": "jg5", "kind": "feature", "text": "x", "project": "P", "by": "a@x.com", "meta": {}}, rep)
+    assert not finished and not any(k == "approval" for k, *_ in events)

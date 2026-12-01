@@ -127,7 +127,7 @@ export interface AutoEvent { t: number; kind: string; text: string; meta?: Recor
 export interface AutoJob {
   id: string; kind: string; text: string; project: string; by: string; state: string; created: number; started: number | null; ended: number | null;
   worker: string; branch: string; pr: string; events?: AutoEvent[]; eventCount?: number;
-  stage?: number; progress?: number; lastEvent?: string; meta?: Record<string, string>;
+  stage?: number; progress?: number; lastEvent?: string; approvalText?: string; meta?: Record<string, string>;
   preview?: { url: string; repo: string; project: string; branch: string; t: number };
 }
 export interface MicroSummary {
@@ -239,6 +239,8 @@ export const api = {
   autoJob: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}`),
   autoCreate: (kind: string, text: string, project: string, meta?: Record<string, string>) =>
     request<AutoJob>("/api/automation/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, text, project, meta }) }),
+  autoApprove: (id: string, yes: boolean) =>
+    request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ yes }) }),
   autoCancel: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   autoWorkers: () => request<{ workers: AutoWorker[]; enabled: boolean }>("/api/automation/status"),
   autoSwitch: (enabled: boolean) => request<{ enabled: boolean }>("/api/automation/switch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) }),

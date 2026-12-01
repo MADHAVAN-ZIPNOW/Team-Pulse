@@ -46,7 +46,7 @@ def main() -> int:
         return 2
     cfg = Config()
     az = Azdo(cfg.org)
-    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled")
+    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval)
     me = ""
     while not me:                                  # `az` can be slow or signed out for a moment: wait, never run as nobody
         me = az.me()

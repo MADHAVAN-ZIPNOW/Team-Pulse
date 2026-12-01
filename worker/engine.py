@@ -49,14 +49,21 @@ class Stopped(Exception):
     """The person pressed Stop."""
 
 
+class Rejected(Exception):
+    """The person said no, or did not answer: nothing was changed."""
+
+
 class Engine:
     def __init__(self, az: Azdo, cfg: Config, brain_ask: Callable[..., str] | None = None, brain_json: Callable[[str], dict] | None = None,
                  stop_check: Callable[[], bool] | None = None, previewer: Any = None, queue_job: Callable[..., Any] | None = None,
-                 job_cancelled: Callable[[str], bool] | None = None) -> None:
+                 job_cancelled: Callable[[str], bool] | None = None, job_approval: Callable[[str], str] | None = None,
+                 approval_wait: float = float(os.getenv("WORKER_APPROVAL_WAIT", "1800")), approval_poll: float = 3.0) -> None:
         self.az, self.cfg = az, cfg
         self.stop_check = stop_check or (lambda: False)
         self.queue_job = queue_job
         self.job_cancelled = job_cancelled
+        self.job_approval = job_approval
+        self.approval_wait, self.approval_poll = approval_wait, approval_poll
         self._job_id = ""
         self._who = ""
         self.previewer = previewer if previewer is not None else PreviewManager(cfg.home)
@@ -110,6 +117,8 @@ class Engine:
         self._who = str(job.get("by") or "")
         try:
             self._run(job, rep)
+        except Rejected as exc:
+            rep.finish(False, str(exc) or "You did not approve, so nothing was changed.")
         except (Stopped, brain.StoppedByUser):
             self._discard_unfinished()
             rep.finish(False, "Stopped by you. Claude was cut off at once. Sub-tasks already committed stay on the local feature branch; the half-done one was discarded. Nothing was pushed.")
@@ -176,6 +185,8 @@ class Engine:
             self.ensure_branches(project, repo, rep)
             self.build(job, project, repo, pbi, tasks, goal, rep)
             rep.event("note", f"First pull request ready in {round(time.time() - t0)}s. Waiting for the reviewers.")
+        except Rejected as exc:
+            rep.finish(False, str(exc) or "You did not approve, so nothing was changed.")
         except (Stopped, brain.StoppedByUser):
             self._discard_unfinished()
             rep.finish(False, "Stopped by you. Claude was cut off at once. Sub-tasks already committed stay on the local feature branch; the half-done one was discarded. Nothing was pushed.")
@@ -205,19 +216,32 @@ class Engine:
             if not kids:
                 rep.event("step", "The PBI has no sub-tasks, so Claude is planning them.")
                 plan = self.plan(goal, names, rep)
+                self.confirm(project, self.summary(project, repo, "", pbi_id, title, plan["tasks"]), rep)
                 kids = self.make_tasks(project, pbi_id, plan["tasks"], rep)
+            else:
+                self.confirm(project, self.summary(project, repo, "", pbi_id, title, kids), rep)
             return repo, pbi_id, kids, goal
         # a new feature or a new repo: Claude plans it, then the PBI and sub-tasks are made
         want = job["text"]
         if job["kind"] == "repo":
             want = "Create a new repository and set up its first working version. " + want
         plan = self.plan(want, names, rep, new_repo_allowed=True, force_new=job["kind"] == "repo")
-        repo = self.repo_for(plan, repos, project, rep)
+        repo, new_name = self.choose_repo(plan, repos)                  # a choice only: nothing is created yet
         existing = None if job["kind"] == "repo" else self.match_pbi(project, f"{plan['pbi']['title']}. {job['text']}")
+        found_kids: list[dict[str, Any]] = []
+        found_title = plan["pbi"]["title"]
+        if existing:
+            found_title = self.az.item(existing)["fields"]["System.Title"]
+            found_kids = [{"id": k["id"], "title": k["fields"]["System.Title"], "description": k["fields"].get("System.Description", "")} for k in self.az.children(existing)
+                          if k["fields"].get("System.State") not in ("Done", "Closed", "Removed")]
+        # a real project is never changed on a sentence alone: show what will happen and wait for yes
+        self.confirm(project, self.summary(project, repo, new_name, existing, found_title, found_kids or plan["tasks"]), rep)
+        if not repo:
+            rep.event("step", f"Creating repository {new_name} in {project}")
+            repo = {**self.az.create_repo(project, new_name), "_created_by_claude": True}
         if existing:  # the PBI is already on the board: use it and its open sub-tasks, create only what is missing
             item = self.az.item(existing)
-            kids = [{"id": k["id"], "title": k["fields"]["System.Title"], "description": k["fields"].get("System.Description", "")} for k in self.az.children(existing)
-                    if k["fields"].get("System.State") not in ("Done", "Closed", "Removed")]
+            kids = found_kids
             rep.event("step", f"PBI #{existing} already exists: {item['fields']['System.Title']}. " + (f"Using its {len(kids)} open sub-tasks." if kids else "It has no open sub-tasks, so Claude is adding them."))
             if not kids:
                 kids = self.make_tasks(project, existing, plan["tasks"], rep)
@@ -225,6 +249,35 @@ class Engine:
         pbi = self.new_pbi(project, plan["pbi"], rep)
         kids = self.make_tasks(project, pbi, plan["tasks"], rep)
         return repo, pbi, kids, f"{plan['pbi']['title']}\n{plan['pbi'].get('description', '')}"
+
+    def summary(self, project: str, repo: dict[str, Any] | None, new_name: str, pbi_id: int | None, pbi_title: str, tasks: list[dict[str, Any]]) -> str:
+        """Exactly what Claude is about to do, in plain words, shown to the person before anything is changed."""
+        where = f'in the existing repo "{repo["name"]}"' if repo else f'in a NEW repo "{new_name}"'
+        pbi = f'use the existing PBI #{pbi_id} "{pbi_title}"' if pbi_id else f'create a new PBI "{pbi_title}" in the backlog (not in the sprint)'
+        subs = "; ".join(t["title"] for t in tasks[:8])
+        who = " and ".join(self.cfg.reviewers) or "the reviewers"
+        return (f"In {project} I will {pbi}, with {len(tasks)} sub-tasks ({subs}). I will work {where} on a new feature branch and open a pull request into development for {who}. "
+                f"I will not change main or development. Nothing in {project} changes until you approve.")
+
+    def confirm(self, project: str, text: str, rep: Reporter) -> None:
+        """A real project (one Claude did not create) is never changed on a spoken or typed sentence alone: Claude shows what it will do and waits for yes.
+        Raises Rejected on no, on no answer in time, or when there is no way to ask (then nothing is changed either)."""
+        if project in self.owned():
+            return
+        rep.event("approval", text)
+        waited = 0.0
+        while True:
+            if self._stopped():
+                raise Stopped()
+            answer = self.job_approval(self._job_id) if self.job_approval else "no"
+            if answer == "yes":
+                return
+            if answer == "no":
+                raise Rejected("You did not approve, so nothing was changed.")
+            if waited >= self.approval_wait:
+                raise Rejected(f"No answer in {round(self.approval_wait / 60)} minutes, so nothing was changed.")
+            time.sleep(self.approval_poll)
+            waited += self.approval_poll
 
     def match_pbi(self, project: str, want: str) -> int | None:
         """Is this request already a PBI on the board? Claude compares it with the open PBIs; only a clear match counts."""
@@ -245,7 +298,8 @@ class Engine:
             "You plan software work for a team using Azure DevOps. The request:\n---\n" + want[:3000] + "\n---\n"
             f"Existing repositories: {', '.join(repo_names) or 'none'}.\n"
             + ("Choose a short good repo name for it: set \"new_repo\" to it and leave \"repo\" empty.\n" if force_new else
-               "Pick the existing repo this work belongs in (\"repo\"), or set \"new_repo\" to a new short name if none fits.\n" if new_repo_allowed else
+               "Follow the person's words about WHERE the code goes. If they name a repo, or say 'in <project>' and one repo has that project's name, use that existing repo (\"repo\"). "
+               "Set \"new_repo\" only when they ask for a new repo or a new project, or name no place and no existing repo fits.\n" if new_repo_allowed else
                "Pick the existing repo this work belongs in (\"repo\").\n")
             + 'JSON shape: {"repo": "", "new_repo": "", "pbi": {"title": "", "description": "", "acceptance": ""}, "tasks": [{"title": "", "description": ""}]}\n'
             "Write the PBI and sub-task titles in clear English even if the request is in another language. Give the PBI a short product title (for example 'Calculator web app'), not an instruction. The system itself already creates the repository, the main and development branches, the feature branch, the commits, the pull request and its reviewers, so NEVER make a sub-task for any of those: sub-tasks are only the code to write and the tests to write. Make 2 to 6 sub-tasks. Each sub-task must be small (about 100 to 250 changed lines) and testable, in the order they should be built."
@@ -270,16 +324,23 @@ class Engine:
                 return r
         raise brain.BrainError("Could not tell which repository this work belongs in. Say the repo name in the request.")
 
-    def repo_for(self, plan: dict[str, Any], repos: list[dict[str, Any]], project: str, rep: Reporter) -> dict[str, Any]:
+    def choose_repo(self, plan: dict[str, Any], repos: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+        """Which repo the work goes in: (an existing repo, "") or (None, the name of a new one). Nothing is created here."""
         for r in repos:
             if r["name"].lower() == str(plan.get("repo", "")).lower():
-                return r
+                return r, ""
         name = gitops.slug(plan.get("new_repo") or plan["pbi"]["title"], 50)
         for r in repos:
             if r["name"].lower() == name:
-                return r
+                return r, ""
+        return None, name
+
+    def repo_for(self, plan: dict[str, Any], repos: list[dict[str, Any]], project: str, rep: Reporter) -> dict[str, Any]:
+        repo, name = self.choose_repo(plan, repos)
+        if repo:
+            return repo
         rep.event("step", f"Creating repository {name} in {project}")
-        return self.az.create_repo(project, name)
+        return {**self.az.create_repo(project, name), "_created_by_claude": True}
 
     # ---- work items ----
     def new_pbi(self, project: str, pbi: dict[str, Any], rep: Reporter) -> int:
@@ -304,6 +365,7 @@ class Engine:
     # ---- 2. branches: main + development, and policies so nobody pushes to them directly ----
     def ensure_branches(self, project: str, repo: dict[str, Any], rep: Reporter) -> None:
         rid = repo["id"]
+        ours = bool(repo.get("_created_by_claude"))   # branch protections are only ever added to a repo Claude created in this job
         heads = self.az.branches(rid, project)
         if not heads:
             self.first_commit(project, repo, rep)
@@ -314,7 +376,7 @@ class Engine:
         if "development" not in heads:
             self.az.create_branch(rid, project, "development", heads[default])
             rep.event("step", f"Created branch development from {default}")
-            for b in (default, "development"):
+            for b in (default, "development") if ours else ():
                 ok = self.az.require_review(rid, project, b)
                 rep.event("step", f"{'Protected' if ok else 'Could not protect (needs permission)'} branch {b}: changes only by approved pull request")
 

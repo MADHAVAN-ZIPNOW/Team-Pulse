@@ -19,6 +19,16 @@ function Request({ job }: { job: AutoJob }) {
         </div>
         <span className="rounded-full px-3 py-0.5 text-xs font-semibold text-white" style={{ background: color }}>{STATE_LABEL[job.state] ?? job.state}</span>
       </div>
+      {job.state === "needs_approval" && (
+        <div className="mt-3 rounded-xl border-2 p-3" style={{ borderColor: "#f97316", background: "#fff7ed" }} role="alert">
+          <div className="text-sm font-semibold" style={{ color: "#c2410c" }}>Claude is waiting for your OK. Nothing has been changed yet.</div>
+          <p className="mt-1 text-sm text-slate-200">{job.approvalText}</p>
+          <div className="mt-2 flex gap-2">
+            <button onClick={() => api.autoApprove(job.id, true).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-emerald-600 px-5 py-1.5 text-sm font-bold text-white">Approve</button>
+            <button onClick={() => api.autoApprove(job.id, false).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-red-600 px-5 py-1.5 text-sm font-bold text-white">No, cancel</button>
+          </div>
+        </div>
+      )}
       <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-950" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
         <div className="h-full rounded-full transition-all duration-700" style={{ width: `${pct}%`, background: `linear-gradient(90deg, ${STAGE_COLOR[1]}, ${color})` }} />
       </div>
@@ -61,7 +71,7 @@ export function AutomationPage() {
     try { await api.autoSwitch(!on); workers.reload(); } finally { setFlipping(false); }
   };
   const list = jobs.data?.jobs ?? [];
-  const active = list.filter((j) => j.state === "queued" || j.state === "working" || j.state === "waiting_review").length;
+  const active = list.filter((j) => ["queued", "working", "needs_approval", "waiting_review"].includes(j.state)).length;
 
   // No scrolling anywhere: the page is a row of panels you move through with Previous / Next. Slide 1 is the orb; the rest are your requests, a few per panel.
   const [height, setHeight] = useState(() => window.innerHeight);
@@ -97,7 +107,7 @@ export function AutomationPage() {
         <div className="flex h-full transition-transform duration-500 ease-in-out" style={{ width: `${total * 100}%`, transform: `translateX(-${(at * 100) / total}%)` }}>
           <section className="flex h-full min-w-0 flex-col overflow-hidden px-1" style={{ width: `${100 / total}%` }} aria-hidden={at !== 0}>
             <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-800 shadow-sm" style={{ background: "#fcfaf8" }}>
-              <div className="min-h-0 flex-1"><VoiceOrb running={on} onStarted={() => workers.reload()} active={at === 0} onSent={() => { jobs.reload(); }} /></div>
+              <div className="min-h-0 flex-1"><VoiceOrb running={on} pending={list.find((j) => j.state === "needs_approval") ? { id: list.find((j) => j.state === "needs_approval")!.id } : null} onStarted={() => workers.reload()} active={at === 0} onSent={() => { jobs.reload(); }} /></div>
               <p className="px-4 pb-2 text-center text-xs text-slate-400">Say it like you would tell a teammate: “I need a login page with password reset”, or “create a repo for the shop app”. Claude makes the PBI and sub-tasks, codes them and raises pull requests. It never changes main or development directly.</p>
             </div>
           </section>

@@ -12,7 +12,7 @@ const KIND_STYLE: Record<string, { icon: string; color: string }> = {
   commit: { icon: "✔", color: "#10b981" }, push: { icon: "⬆", color: "#0ea5e9" }, pr: { icon: "🔀", color: "#f59e0b" }, review: { icon: "👀", color: "#a855f7" },
   done: { icon: "🏁", color: "#10b981" }, note: { icon: "ℹ", color: "#94a3b8" },
 };
-const STATE_COLOR: Record<string, string> = { queued: "#94a3b8", working: "#06b6d4", waiting_review: "#f59e0b", done: "#10b981", failed: "#ef4444", cancelled: "#cbd5e1" };
+const STATE_COLOR: Record<string, string> = { queued: "#94a3b8", working: "#06b6d4", needs_approval: "#f97316", waiting_review: "#f59e0b", done: "#10b981", failed: "#ef4444", cancelled: "#cbd5e1" };
 
 function Timeline({ id, per }: { id: string; per: number }) {
   const job = useAsync(() => api.autoJob(id), [id]);

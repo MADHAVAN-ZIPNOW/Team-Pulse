@@ -59,3 +59,14 @@ def job_state(job_id: str) -> str:
         return str(call(f"jobs/{job_id}", method="GET").get("state", ""))
     except (urllib.error.URLError, OSError):
         return ""
+
+
+def job_approval(job_id: str) -> str:
+    """"yes", "no" or "" (not answered yet) for the question Claude asked before changing a real project. A cancelled job counts as no."""
+    try:
+        j = call(f"jobs/{job_id}", method="GET")
+    except (urllib.error.URLError, OSError):
+        return ""
+    if j.get("state") == "cancelled":
+        return "no"
+    return str(j.get("approval", ""))

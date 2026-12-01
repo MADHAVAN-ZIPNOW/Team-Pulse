@@ -18,8 +18,8 @@ from typing import Any
 from .radar_store import FileStore, PgStore
 
 KINDS = ("auto", "pbi", "feature", "repo")                      # what the person asked for
-EVENT_KINDS = ("start", "prompt", "step", "error", "commit", "push", "pr", "review", "preview", "done", "note")
-STATES = ("queued", "working", "waiting_review", "done", "failed", "cancelled")
+EVENT_KINDS = ("start", "prompt", "step", "error", "commit", "push", "pr", "review", "preview", "approval", "done", "note")
+STATES = ("queued", "working", "needs_approval", "waiting_review", "done", "failed", "cancelled")
 MAX_EVENTS = 400
 MAX_TEXT = 4000
 SECRET_RE = re.compile(r"(?i)(?:bearer\s+[a-z0-9._~+/=-]{12,}|(?:password|secret|token|pat|api[_-]?key)\s*[:=]\s*\S+|[a-z0-9]{52}|sk-[a-z0-9_-]{16,})")
@@ -117,7 +117,8 @@ class AutomationStore:
             job = self.get(jid)
             if job:
                 idx, pct = stage_of(job)
-                out.append({k: v for k, v in job.items() if k != "events"} | {"eventCount": len(job["events"]), "stage": idx, "progress": pct, "lastEvent": job["events"][-1]["text"][:160] if job["events"] else ""})
+                out.append({k: v for k, v in job.items() if k != "events"} | {"eventCount": len(job["events"]), "stage": idx, "progress": pct, "lastEvent": job["events"][-1]["text"][:160] if job["events"] else "",
+                                                                                          "approvalText": job.get("approval_text", "") if job["state"] == "needs_approval" else ""})
         return out
 
     def claim(self, worker: str, who: str = "") -> dict[str, Any] | None:
@@ -143,6 +144,10 @@ class AutomationStore:
                 raise ValueError("That job already ended.")
             self._event(job, kind, text, meta)
             meta = meta or {}
+            if kind == "approval":          # in a real project nothing is changed until the person says yes
+                job["state"] = "needs_approval"
+                job["approval"] = ""
+                job["approval_text"] = hide_secrets(text)[:900]
             if kind == "pr" and meta.get("url"):
                 job["pr"] = str(meta["url"])[:300]
                 job["state"] = "waiting_review"
@@ -164,6 +169,24 @@ class AutomationStore:
             job["state"] = "done" if ok else "failed"
             job["ended"] = time.time()
             self._event(job, "done" if ok else "error", text or ("Finished" if ok else "Failed"))
+            self.store.put(f"job_{jid}", job)
+            return job
+
+    def approve(self, jid: str, yes: bool) -> dict[str, Any]:
+        """The person answers the question Claude asked before changing a real project. Yes: it goes on. No: the job is cancelled and nothing was changed."""
+        with self._lock:
+            job = self.get(jid)
+            if job is None:
+                raise KeyError(jid)
+            if job["state"] != "needs_approval":
+                raise ValueError("That job is not waiting for an answer.")
+            job["approval"] = "yes" if yes else "no"
+            if yes:
+                job["state"] = "working"
+                self._event(job, "note", "You approved. Claude starts.")
+            else:
+                job.update(state="cancelled", ended=time.time())
+                self._event(job, "note", "You said no. Nothing was changed.")
             self.store.put(f"job_{jid}", job)
             return job
 

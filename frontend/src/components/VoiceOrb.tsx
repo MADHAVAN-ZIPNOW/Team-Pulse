@@ -16,12 +16,15 @@ const Ctor: (new () => Rec) | undefined = typeof window !== "undefined" ? (windo
 
 const PAUSE_MS = 1400;           // this long without a word after you spoke = you are done (fast)
 const TAMIL = /[஀-௿]/;
+const YES = /^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|do it|approve|approved|confirm|start|proceed|ஆம்|சரி|செய்|தொடங்கு)/i;
+const NO = /^\W*(no|nope|cancel|stop|don'?t|do not|reject|never mind|வேண்டாம்|இல்லை|நிறுத்து)/i;
 type Phase = "idle" | "listening" | "sending" | "sent" | "error";
 type Said = { who: "you" | "claude"; main: string };
 
 /** What Claude says out loud for a step the worker reported ("" = not worth saying), in the language you spoke. */
 function sentenceFor(e: AutoEvent, ta = false): string {
   const t = e.text;
+  if (e.kind === "approval") return ta ? `${t} தொடங்கலாமா? ஆம் அல்லது வேண்டாம் என்று சொல்லுங்கள்.` : `${t} Shall I go ahead? Say yes or no.`;
   if (ta) {
     if (e.kind === "step") {
       const p = /^Plan: (.+) \((\d+) sub-tasks\)$/.exec(t);
@@ -69,7 +72,7 @@ function Dock({ label, on, onClick, children, ring }: { label: string; on?: bool
 }
 const ICON = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", width: 20, height: 20, viewBox: "0 0 24 24", "aria-hidden": true } as const;
 
-export function VoiceOrb({ onSent, onStarted, running, active = true }: { onSent: () => void; onStarted?: () => void; running: boolean; active?: boolean }) {
+export function VoiceOrb({ onSent, onStarted, running, pending = null, active = true }: { onSent: () => void; onStarted?: () => void; running: boolean; pending?: { id: string } | null; active?: boolean }) {
   const [phase, setPhaseState] = useState<Phase>("idle");
   const phaseRef = useRef<Phase>("idle");
   const setPhase = useCallback((p: Phase | ((q: Phase) => Phase)) => {   // the phase is also kept in a ref, so the speech callbacks always see the real one
@@ -79,6 +82,8 @@ export function VoiceOrb({ onSent, onStarted, running, active = true }: { onSent
   }, []);
   const runningRef = useRef(running);
   runningRef.current = running;
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
   const [muted, setMuted] = useState(() => { try { return localStorage.getItem("pra_voice_muted") === "1"; } catch { return false; } });
   const [heard, setHeard] = useState("");
   const [interim, setInterim] = useState("");
@@ -248,6 +253,23 @@ export function VoiceOrb({ onSent, onStarted, running, active = true }: { onSent
   const send = useCallback(async (text: string) => {
     setPhase("sending");
     const tamil = TAMIL.test(text) || detected.current === "ta";
+    // a question from Claude is waiting ("shall I go ahead?"): yes or no answers it, and nothing else is done with the sentence
+    const waiting = pendingRef.current;
+    if (waiting && (YES.test(text) || NO.test(text))) {
+      const yes = YES.test(text);
+      try {
+        await api.autoApprove(waiting.id, yes);
+        onSent();
+        setPhase("sent");
+        window.setTimeout(() => setPhase((p) => (p === "sent" ? "idle" : p)), 2000);
+        say(yes ? "Okay. Starting now." : "Okay. I cancelled it. Nothing was changed.", tamil ? (yes ? "சரி. இப்போது தொடங்குகிறேன்." : "சரி. ரத்து செய்தேன். எதுவும் மாற்றப்படவில்லை.") : undefined);
+        if (yes) follow(waiting.id);
+      } catch {
+        setPhase("idle");
+        say("I could not send your answer. Please press the button on the request.");
+      }
+      return;
+    }
     // 1) a real, fast answer: Claude replies to chat directly, or says in its own words what it will do for work (in the language you spoke)
     let en = "", ta = "", task = true;
     let failure: unknown = null;

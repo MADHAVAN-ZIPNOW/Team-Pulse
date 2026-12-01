@@ -362,3 +362,31 @@ def test_a_cancelled_job_stays_cancelled_when_the_worker_reports_its_end(tmp_pat
     st.cancel(j["id"])
     st.finish(j["id"], False, "Stopped by you")
     assert st.get(j["id"])["state"] == "cancelled"
+
+
+def test_approval_flow_yes_continues_no_cancels_and_only_the_asker_can_answer(tmp_path):
+    from app.auth.dependencies import get_current_session, require_same_origin
+
+    app = FastAPI()
+    app.include_router(automation_routes.router)
+    st = make(tmp_path)
+    app.state.automation = st
+    who = {"email": "madhavan@x.com"}
+    app.dependency_overrides[get_current_session] = lambda: SimpleNamespace(user=SimpleNamespace(email=who["email"], name="M"))
+    app.dependency_overrides[require_same_origin] = lambda: None
+    c = TestClient(app)
+    j = st.create("auto", "build a calculator", "madhavan@x.com")
+    st.claim("w")
+    st.event(j["id"], "approval", "In Lawyer AI I will create a new PBI. Nothing changes until you approve.")
+    assert st.get(j["id"])["state"] == "needs_approval" and st.list()[0]["approvalText"].startswith("In Lawyer AI I will")
+    who["email"] = "other@x.com"
+    assert c.post(f"/api/automation/jobs/{j['id']}/approve", json={"yes": True}).status_code == 403        # nobody else can say yes for you
+    who["email"] = "madhavan@x.com"
+    r = c.post(f"/api/automation/jobs/{j['id']}/approve", json={"yes": True})
+    assert r.status_code == 200 and r.json()["state"] == "working" and st.get(j["id"])["approval"] == "yes"
+    assert c.post(f"/api/automation/jobs/{j['id']}/approve", json={"yes": True}).status_code == 409           # already answered
+    k = st.create("auto", "build another", "madhavan@x.com")
+    st.claim("w")
+    st.event(k["id"], "approval", "In WeCare4U I will ...")
+    assert c.post(f"/api/automation/jobs/{k['id']}/approve", json={"yes": False}).json()["state"] == "cancelled"
+    assert st.get(k["id"])["approval"] == "no"
