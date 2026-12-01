@@ -37,7 +37,19 @@ def reporter(job_id: str) -> Reporter:
         except (urllib.error.URLError, OSError) as exc:
             print("could not finish:", exc, file=sys.stderr)
 
-    return Reporter(event, finish)
+    def live(prs: list[dict[str, Any]]) -> None:
+        try:
+            call(f"jobs/{job_id}/live", {"prs": prs})
+        except (urllib.error.URLError, OSError) as exc:
+            print("could not report the live state:", exc, file=sys.stderr)
+
+    def actions() -> list[dict[str, Any]]:
+        try:
+            return list(call(f"jobs/{job_id}/pr-actions").get("actions", []))
+        except (urllib.error.URLError, OSError):
+            return []
+
+    return Reporter(event, finish, live, actions)
 
 
 def ping(name: str, user: str) -> bool:
@@ -70,3 +82,21 @@ def job_approval(job_id: str) -> str:
     if j.get("state") == "cancelled":
         return "no"
     return str(j.get("approval", ""))
+
+
+def claude_account() -> tuple[str, str]:
+    """(name, token) of the shared Claude account the whole app is using. ("", "") when the server has none: the PC's own Claude login is used then."""
+    try:
+        r = call("claude", method="GET")
+        return str(r.get("label", "")), str(r.get("token", ""))
+    except (urllib.error.URLError, OSError):
+        return "", ""
+
+
+def claude_limit(label: str) -> tuple[str, str]:
+    """Tell the server this account hit its usage limit; it moves the app to a roomier one and returns that one."""
+    try:
+        r = call(f"claude/limit?label={urllib.parse.quote(label)}")
+        return str(r.get("label", "")), str(r.get("token", ""))
+    except (urllib.error.URLError, OSError):
+        return "", ""

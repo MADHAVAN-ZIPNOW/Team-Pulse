@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,8 +42,41 @@ class Config:
 class Reporter:
     """What the engine tells Team Pulse (shown on Micro Management)."""
 
-    def __init__(self, event: Callable[..., None], finish: Callable[[bool, str], None]) -> None:
+    def __init__(self, event: Callable[..., None], finish: Callable[[bool, str], None], live: Callable[[list[dict[str, Any]]], None] | None = None, actions: Callable[[], list[dict[str, Any]]] | None = None) -> None:
         self.event, self.finish = event, finish
+        self.actions = actions or (lambda: [])      # Accept / Decline pressed by an admin on the Micro Management page
+        self.live = live or (lambda prs: None)   # the live review state of the pull requests (who approved, comments, merge state)
+
+
+RULES = (
+    "How to work, like a careful senior engineer in a team:\n"
+    "1. First look around. Read the README, any CLAUDE.md or contributing notes, and the files near where you will work. Use the same language, framework, folder structure, naming and style as the code that is already there.\n"
+    "2. Build it completely and well: working code with no placeholders or TODOs, sensible error handling and edge cases, clear names, and for a user interface a clean, responsive, accessible layout.\n"
+    "3. Test it. Add tests next to the existing ones in the same style, then run the project's own tests, linter and type check or build (for example npm test, npm run lint, tsc, pytest) when they exist. Fix anything you broke.\n"
+    "4. Before you finish, read your own `git diff` like a reviewer: remove debug output, unused code and any change that is not needed for this sub-task.\n"
+    "5. Keep this sub-task to about 250 changed lines. Do not commit, push or change branches (that is done for you).\n"
+)
+RULES_EXISTING = (
+    "THIS IS A LIVE CODEBASE USED BY A TEAM. DO NOT DISTURB IT.\n"
+    "- Put the new work in NEW files or a NEW folder (follow the repo's own layout for features).\n"
+    "- Change an existing file only where the feature must plug in, and then with the smallest possible edit (a few lines). If you can avoid touching an existing file, do.\n"
+    "- Never rename, move, delete or reformat existing code. No drive-by fixes, no refactors, no style changes to files you did not need.\n"
+    "- Never touch dependency files (package.json, lock files, requirements.txt, pyproject.toml and the like), CI or pipeline files, Dockerfiles, environment files or secrets. "
+    "Do NOT add any dependency: use only what the project already has installed. If a test would need a library it lacks, test the logic without it, or leave that test out.\n"
+)
+FINISH = "When finished, reply with three short lines: what you added, which existing files you had to touch and why (or 'none'), and how you checked it."
+MAX_EXISTING_EDITS = 6                      # more edited existing files than this and Claude is asked to cut them back
+MANIFESTS = {"package.json", "requirements.txt", "pyproject.toml", "pipfile", "setup.py", "setup.cfg", "go.mod", "pom.xml", "build.gradle", "composer.json", "gemfile"}
+LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "pipfile.lock", "composer.lock", "gemfile.lock", "go.sum", "cargo.lock"}
+
+
+def protected(path: str) -> bool:
+    """Files Claude must never change in someone else's repo: dependency files (package.json, requirements, pyproject, lock files), CI and pipeline files,
+    Dockerfiles, environment files and keys. A new dependency would change every developer's install, so it is never added by Claude."""
+    low = path.lower().replace("\\", "/")
+    base = low.rsplit("/", 1)[-1]
+    return (base in LOCKFILES or base in MANIFESTS or base.endswith(".csproj") or base.startswith((".env", "dockerfile", "docker-compose", "azure-pipelines", "jenkinsfile", ".gitlab-ci"))
+            or low.startswith((".github/", ".azure-pipelines/")) or base.endswith((".pem", ".key", ".pfx")))
 
 
 class Stopped(Exception):
@@ -66,6 +100,7 @@ class Engine:
         self.approval_wait, self.approval_poll = approval_wait, approval_poll
         self._job_id = ""
         self._who = ""
+        self._meta: dict[str, Any] = {}
         self.previewer = previewer if previewer is not None else PreviewManager(cfg.home)
         self.ask = brain_ask or (lambda *a, **k: brain.ask(*a, stop=self._stopped, **k))  # Stop cuts a running Claude off at once
         self.ask_json = brain_json or brain.ask_json
@@ -115,6 +150,7 @@ class Engine:
         """Runs a job. Whatever goes wrong, at any step, is reported on the job: a job must never stay "working" for ever."""
         self._job_id = job["id"]
         self._who = str(job.get("by") or "")
+        self._meta = job.get("meta") or {}
         try:
             self._run(job, rep)
         except Rejected as exc:
@@ -227,7 +263,16 @@ class Engine:
             want = "Create a new repository and set up its first working version. " + want
         plan = self.plan(want, names, rep, new_repo_allowed=True, force_new=job["kind"] == "repo")
         repo, new_name = self.choose_repo(plan, repos)                  # a choice only: nothing is created yet
-        existing = None if job["kind"] == "repo" else self.match_pbi(project, f"{plan['pbi']['title']}. {job['text']}")
+        existing = None
+        hint = str(self._meta.get("pbi_hint", ""))
+        if hint.isdigit():  # a retry: the PBI the first run made is used again, unless it is gone or finished
+            try:
+                if self.az.item(int(hint))["fields"].get("System.State") not in ("Done", "Closed", "Removed"):
+                    existing = int(hint)
+            except AzdoError:
+                existing = None
+        if existing is None and job["kind"] != "repo":
+            existing = self.match_pbi(project, f"{plan['pbi']['title']}. {job['text']}")
         found_kids: list[dict[str, Any]] = []
         found_title = plan["pbi"]["title"]
         if existing:
@@ -263,6 +308,9 @@ class Engine:
         """A real project (one Claude did not create) is never changed on a spoken or typed sentence alone: Claude shows what it will do and waits for yes.
         Raises Rejected on no, on no answer in time, or when there is no way to ask (then nothing is changed either)."""
         if project in self.owned():
+            return
+        if self._meta.get("approved") == "yes":      # a retry of a job the person already approved
+            rep.event("note", "You already approved this work, so Claude continues without asking again.")
             return
         rep.event("approval", text)
         waited = 0.0
@@ -405,7 +453,13 @@ class Engine:
             rep.event("step", f"Project folder: {d}")
         else:
             if gitops.run(["status", "--porcelain"], d):
-                raise gitops.GitError(f"The folder {d} has changes nobody committed. Commit or discard them, then ask again.")
+                if gitops.is_feature(gitops.current(d)):   # Claude's own unfinished work from a stopped or failed run: start clean
+                    gitops.abort_merge(d)
+                    gitops.run(["reset", "--hard"], d, check=False)
+                    gitops.run(["clean", "-fd"], d, check=False)
+                    rep.event("note", "Cleaned up the unfinished work of the earlier run.")
+                else:
+                    raise gitops.GitError(f"The folder {d} has changes nobody committed. Commit or discard them, then ask again.")
             gitops.run(["fetch", "-q", "origin"], d, env)
         return d
 
@@ -414,6 +468,7 @@ class Engine:
         self._workdir = d  # remembered so that Stop can clean up a task that was cut off half way
         self.az.set_state(pbi, COMMITTED)  # the PBI is no longer "New" once Claude works on it
         env = self.az.git_env()
+        existing_repo = not (repo.get("_created_by_claude") or project in self.owned())   # someone else's code: never disturbed
         only_some = bool((job.get("meta") or {}).get("tasks"))  # the person added just some sub-tasks to an older PBI
         part, branch, parent = 1, "", "development"
         prs: list[dict[str, Any]] = []
@@ -448,19 +503,25 @@ class Engine:
             self.az.set_state(t["id"], ACTIVE)
             rep.event("step", f"Sub-task #{t['id']} started: {t['title']}")
             prompt = (
-                f"You are working in this repository on branch {branch}. Product backlog item: {goal[:1200]}\n"
-                f"Do this sub-task now: {t['title']}\n{t.get('description', '')[:1500]}\n"
-                "Rules: change only what this sub-task needs, keep it to about 250 changed lines, follow the style already in the repo, add or update tests for behaviour you change. "
-                "Do not commit, push or change branches (that is done for you). When finished, reply with two lines: what you changed, and how you checked it."
+                f"You are a senior engineer working in this repository on branch {branch}. Product backlog item: {goal[:1200]}\n"
+                f"Do this sub-task now: {t['title']}\n{t.get('description', '')[:1500]}\n\n"
+                + (RULES_EXISTING if existing_repo else "") + RULES + FINISH
             )
             rep.event("prompt", prompt)
-            self.ask(prompt, cwd=str(d), code=True)
-            ok, out = self.tests(d)
+            self._code_run(prompt, d, rep)
+            if existing_repo:
+                self.guard_existing(d, rep)
+            changed = []
+            for ln in gitops.run(["status", "--porcelain"], d).splitlines():          # the first line may have lost its leading space
+                m = re.match(r"^\s*[MADRCU?]{1,2}\s+(.+)$", ln)
+                if m:
+                    changed.append(m.group(1).split(" -> ")[-1].strip().strip('"'))
+            ok, out = self.tests(d, changed)
             rep.event("step" if ok else "error", f"Tests: {out}")
             if not ok:
                 rep.event("step", "Asking Claude to fix the failing tests once")
                 self.ask(f"The tests failed with:\n{out[-1500:]}\nFix the code (or the test if it is wrong). Do not commit.", cwd=str(d), code=True)
-                ok, out = self.tests(d)
+                ok, out = self.tests(d, changed)
                 rep.event("step" if ok else "error", f"Tests after the fix: {out}")
             sha = gitops.commit_all(d, f"#{t['id']} {t['title']}")
             if sha:
@@ -494,6 +555,57 @@ class Engine:
         gitops.run(["reset", "--hard"], d, check=False)
         gitops.run(["clean", "-fd"], d, check=False)
 
+    def guard_existing(self, d: Path, rep: Reporter) -> list[str]:
+        """After Claude has coded in someone else's repo: whatever disturbs existing code is undone before it can be committed.
+        A deleted or renamed file is brought back, a protected file (lock file, CI, Dockerfile, env) is reverted, and if too many existing files were edited
+        Claude is asked to cut them back. Returns the existing files that stay edited."""
+        def scan() -> tuple[list[str], list[str], list[str]]:
+            restored, reverted, edited = [], [], []
+            for line in gitops.run(["status", "--porcelain", "--untracked-files=no"], d).splitlines():
+                m = re.match(r"^\s*([MADRCU]{1,2})\s+(.+)$", line)       # the first line may have lost its leading space
+                if not m:
+                    continue
+                code, path = m.group(1), m.group(2).strip().strip('"')
+                if " -> " in path:                                  # a rename: the old file comes back, the new name stays as an extra file
+                    path = path.split(" -> ")[0]
+                    code = " D"
+                if "D" in code:
+                    gitops.run(["checkout", "HEAD", "--", path], d, check=False)
+                    restored.append(path)
+                elif protected(path):
+                    gitops.run(["checkout", "HEAD", "--", path], d, check=False)
+                    reverted.append(path)
+                elif "M" in code or "A" in code:
+                    edited.append(path)
+            return restored, reverted, edited
+
+        restored, reverted, edited = scan()
+        if len(edited) > MAX_EXISTING_EDITS:
+            rep.event("note", f"Claude edited {len(edited)} existing files; asking it to cut that back to what is strictly needed.")
+            self.ask("You changed these EXISTING files: " + ", ".join(edited[:30]) + ". Undo every change to an existing file that the feature does not strictly need in order to plug in "
+                     "(put new work in new files instead). Do not commit.", cwd=str(d), code=True)
+            more_restored, more_reverted, edited = scan()
+            restored, reverted = restored + more_restored, reverted + more_reverted
+        if restored or reverted:
+            rep.event("note", "Kept the existing code safe: " + (f"brought back {len(restored)} deleted or renamed file(s) ({', '.join(restored[:5])}). " if restored else "")
+                      + (f"reverted {len(reverted)} protected file(s) ({', '.join(reverted[:5])})." if reverted else ""))
+        if edited:
+            rep.event("note", f"Existing files edited to plug the feature in ({len(edited)}): {', '.join(edited[:8])}")
+        return edited
+
+    def _code_run(self, prompt: str, d: Path, rep: Reporter) -> str:
+        """One coding run. If Claude does not answer, it is tried once more before the job is given up (a single empty answer must not fail the job)."""
+        try:
+            return self.ask(prompt, cwd=str(d), code=True)
+        except brain.StoppedByUser:
+            raise
+        except brain.BrainError as exc:
+            if "usage limit" in str(exc):
+                raise
+            rep.event("note", f"Claude did not answer ({str(exc)[:90]}). Trying once more.")
+            time.sleep(3)
+            return self.ask(prompt, cwd=str(d), code=True)
+
     def preview(self, job: dict[str, Any], project: str, repo: dict[str, Any], branch: str, d: Path, rep: Reporter) -> None:
         """Runs the finished work on this PC and reports its localhost link (the server shows it on Micro Management and e-mails it)."""
         try:
@@ -512,22 +624,69 @@ class Engine:
         except brain.BrainError:
             what = goal.splitlines()[0]
         stacked = f"\n\n**Stacked on** !{prs[-1]['id']} (review that one first)." if prs else ""
-        return (f"## What and why\n{what}\n\n## Changes\n" + "\n".join(f"- #{t['id']} {t['title']}" for t in tasks) + f"\n\n## Testing\nTests were run before this pull request was raised.\n\n"
+        changed = [ln.split("\t", 1) for ln in gitops.run(["diff", "--name-status", f"origin/{parent}...HEAD"], d, check=False).splitlines() if "\t" in ln]
+        existing_edited = [p[1] for p in changed if p[0] == "M"]
+        existing_note = ("None. Only new files were added." if not existing_edited else f"{len(existing_edited)} file(s), each a small edit to plug the feature in: " + ", ".join(existing_edited[:12]))
+        return (f"## What and why\n{what}\n\n## Changes\n" + "\n".join(f"- #{t['id']} {t['title']}" for t in tasks) + f"\n\n## Existing code touched\n{existing_note}\n\n## Testing\nTests were run before this pull request was raised.\n\n"
                 f"## Ticket\nPBI #{pbi}\n\n## Size\n{lines} changed lines (limit {PR_LIMIT}). Part {part}.{stacked}\n\n*Raised by Claude (DTEK Automation). One logical change per pull request.*")
 
-    def tests(self, d: Path) -> tuple[bool, str]:
-        if (d / "package.json").is_file() and '"test"' in (d / "package.json").read_text(encoding="utf-8", errors="ignore"):
-            cmd = [shutil.which("npm") or "npm", "test", "--silent"]
+    def project_roots(self, d: Path, paths: list[str]) -> list[Path]:
+        """The projects Claude's changes belong to: for each changed file the nearest folder above it that has a package.json or Python tests. A repo with
+        frontend/ and backend/ folders is tested in the one that was changed. The repo root when nothing more specific is found."""
+        roots: list[Path] = []
+        for p in paths:
+            cur = (d / p.strip().strip('"')).parent
+            while True:
+                if (cur / "package.json").is_file() or (cur / "pytest.ini").is_file() or ((cur / "tests").is_dir() and any((cur / "tests").glob("test_*.py"))):
+                    roots.append(cur)
+                    break
+                if cur == d or d not in cur.parents:
+                    break
+                cur = cur.parent
+        return list(dict.fromkeys(roots)) or [d]
+
+    def tests(self, d: Path, paths: list[str] | None = None) -> tuple[bool, str]:
+        """Runs the checks of every project Claude changed (see `project_roots`) and reports all of them."""
+        results = []
+        for root in self.project_roots(d, paths or []):
+            ok, text = self._tests_in(root)
+            where = root.relative_to(d).as_posix() if root != d else "."
+            results.append((ok, f"{where}: {text}" if len(self.project_roots(d, paths or [])) > 1 else text))
+            if not ok:
+                break
+        return all(ok for ok, _ in results), "; ".join(t for _, t in results)
+
+    def _tests_in(self, d: Path) -> tuple[bool, str]:
+        """The project's own checks: its tests and, when it has one, its linter (node projects get their packages installed first)."""
+        steps: list[list[str]] = []
+        pkg = d / "package.json"
+        if pkg.is_file():
+            text = pkg.read_text(encoding="utf-8", errors="ignore")
+            npm = shutil.which("npm") or "npm"
+            if '"test"' in text and "no test specified" not in text:
+                steps.append([npm, "test", "--silent"])
+            if '"lint"' in text:
+                steps.append([npm, "run", "lint", "--silent"])
+            if steps and not (d / "node_modules").is_dir():
+                try:
+                    subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=str(d), capture_output=True, text=True, timeout=900)
+                except (subprocess.TimeoutExpired, OSError):
+                    return False, "could not install the project's packages"
         elif (d / "tests").is_dir() or (d / "pytest.ini").is_file():
-            cmd = [sys.executable, "-m", "pytest", "-q", "-x"]
-        else:
+            steps.append([sys.executable, "-m", "pytest", "-q", "-x"])
+        if not steps:
             return True, "no tests found in this project"
-        try:
-            r = subprocess.run(cmd, cwd=str(d), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return False, f"could not run the tests ({type(exc).__name__})"
-        tail = ((r.stdout or "") + (r.stderr or "")).strip()[-600:]
-        return r.returncode == 0, ("passed. " if r.returncode == 0 else "failed. ") + tail.splitlines()[-1] if tail else ("passed" if r.returncode == 0 else "failed")
+        last = ""
+        for cmd in steps:
+            try:
+                r = subprocess.run(cmd, cwd=str(d), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                return False, f"could not run {' '.join(cmd[-2:])} ({type(exc).__name__})"
+            tail = ((r.stdout or "") + (r.stderr or "")).strip()[-600:]
+            last = tail.splitlines()[-1] if tail else ""
+            if r.returncode != 0:
+                return False, f"{' '.join(cmd[1:3])} failed. {last}"
+        return True, f"passed ({len(steps)} check{'s' if len(steps) != 1 else ''}). {last}"
 
     # ---- 4. follow the pull requests until they are merged ----
     def follow(self, report_for: Callable[[str], Reporter]) -> None:
@@ -551,10 +710,33 @@ class Engine:
     def _follow_one(self, jid: str, rec: dict[str, Any], rep: Reporter) -> bool:
         project, rid = rec["project"], rec["repo_id"]
         changed = False
+        snapshot: list[dict[str, Any]] = []
+        for act in rep.actions():                      # an admin pressed Accept or Decline on a pull request
+            pr = next((p for p in rec["prs"] if p["id"] == act.get("pr") and not p.get("closed")), None)
+            if pr is None:
+                continue
+            try:
+                if act.get("do") == "accept":
+                    self.az.accept_pr(rid, project, pr["id"])
+                    rep.event("review", f"Pull request !{pr['id']} accepted by {act.get('by', 'an admin')} in Team Pulse", url=pr["url"])
+                else:
+                    self.az.decline_pr(rid, project, pr["id"])
+                    rep.event("review", f"Pull request !{pr['id']} declined by {act.get('by', 'an admin')} in Team Pulse", url=pr["url"])
+            except AzdoError as exc:
+                rep.event("error", f"Could not {act.get('do')} pull request !{pr['id']} (Azure DevOps said no): {str(exc)[:300]}", url=pr["url"])
         for pr in rec["prs"]:
             if pr.get("closed"):
                 continue
             info = self.az.pr(rid, project, pr["id"])
+            try:
+                open_threads = len(self.az.pr_threads_open(rid, project, pr["id"])) if info["status"] == "active" else 0
+            except AzdoError:
+                open_threads = 0
+            snapshot.append({
+                "id": pr["id"], "source": pr["source"], "target": pr["target"], "url": pr["url"], "status": info["status"], "merge": str(info.get("mergeStatus", "")),
+                "created": pr["created"], "stage": pr["stage"], "lines": pr.get("lines", 0), "threads": open_threads,
+                "reviewers": [{"name": str(r.get("displayName", "")), "vote": int(r.get("vote", 0)), "required": bool(r.get("isRequired", False))} for r in info.get("reviewers", [])],
+            })
             if info["status"] in ("completed", "abandoned"):
                 pr["result"] = info["status"]
             if info["status"] == "completed":
@@ -570,6 +752,21 @@ class Engine:
                     changed = self.fix_conflicts(rec, pr, rep) or changed
                 else:
                     changed = self.answer_comments(rec, pr, rep) or changed
+        key = json.dumps(snapshot, sort_keys=True)
+        if snapshot and key != rec.get("live_sent"):
+            rep.live(snapshot)
+            rec["live_sent"] = key
+            changed = True
+        # stacked pull requests: when the one underneath is merged, the next one is moved to `development`, so that merging it really brings its part in
+        for pr in rec["prs"]:
+            if pr.get("closed") or pr["stage"] != "dev" or pr["target"] == "development":
+                continue
+            base = next((b for b in rec["prs"] if b["source"] == pr["target"] and b.get("result") == "completed"), None)
+            if base is not None:
+                self.az.retarget_pr(rid, project, pr["id"], "development")
+                rep.event("step", f"Pull request !{base['id']} is merged, so !{pr['id']} now targets development.", url=pr["url"])
+                pr["target"] = "development"
+                changed = True
         if all(p.get("closed") for p in rec["prs"]) and not rec["released"]:
             if all(self.az.pr(rid, project, p["id"])["status"] == "completed" for p in rec["prs"] if p["stage"] == "dev"):
                 heads = self.az.branches(rid, project)

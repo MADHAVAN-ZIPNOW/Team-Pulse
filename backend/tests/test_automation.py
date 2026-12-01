@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from types import SimpleNamespace
 
+from app.auth.dependencies import get_current_session
 from app.config import get_settings
 from app.routes import automation_routes
 from app.services.automation_store import AutomationStore, hide_secrets
@@ -390,3 +391,141 @@ def test_approval_flow_yes_continues_no_cancels_and_only_the_asker_can_answer(tm
     st.event(k["id"], "approval", "In WeCare4U I will ...")
     assert c.post(f"/api/automation/jobs/{k['id']}/approve", json={"yes": False}).json()["state"] == "cancelled"
     assert st.get(k["id"])["approval"] == "no"
+
+
+def test_chat_is_marked_as_chat_and_is_never_counted_as_work(tmp_path):
+    st = make(tmp_path)
+    talk = st.create("auto", "hello, what is your name", "a@x.com", meta={"voice": "1"})
+    st.claim("w")
+    st.finish(talk["id"], True, "That was not a work request, so nothing was created or changed.")
+    work = st.create("auto", "create a login page", "a@x.com", meta={"voice": "1"})
+    st.claim("w")
+    st.event(work["id"], "commit", "abc Login page")
+    st.finish(work["id"], True, "Merged into main.")
+    rows = {j["id"]: j for j in st.list()}
+    assert rows[talk["id"]]["chat"] is True and rows[work["id"]]["chat"] is False
+    s = st.summary()
+    assert s["jobs"] == 1 and s["stages"][6] == 1 and s["byState"]["done"] == 1          # the chat sentence is not a "merged" job
+    assert s["perPerson"][0]["jobs"] == 1
+
+
+def test_retry_continues_a_failed_job_and_only_for_its_owner(tmp_path):
+    from app.auth.dependencies import get_current_session, require_same_origin
+
+    app = FastAPI()
+    app.include_router(automation_routes.router)
+    st = make(tmp_path)
+    app.state.automation = st
+    who = {"email": "madhavan@x.com"}
+    app.dependency_overrides[get_current_session] = lambda: SimpleNamespace(user=SimpleNamespace(email=who["email"], name="M"))
+    app.dependency_overrides[require_same_origin] = lambda: None
+    c = TestClient(app)
+    j = st.create("auto", "create a calculator in Lawyer AI", "madhavan@x.com", "Lawyer AI", {"voice": "1"})
+    st.claim("w")
+    st.event(j["id"], "approval", "In Lawyer AI I will ...")
+    st.approve(j["id"], True)
+    st.event(j["id"], "step", "Created Product Backlog Item #2123: Calculator", {"pbi": "2123"})
+    assert c.post(f"/api/automation/jobs/{j['id']}/retry").status_code == 409                 # it is still working: nothing to retry
+    st.finish(j["id"], False, "Claude failed: no answer")
+    who["email"] = "other@x.com"
+    assert c.post(f"/api/automation/jobs/{j['id']}/retry").status_code == 409                 # not your request
+    who["email"] = "madhavan@x.com"
+    r = c.post(f"/api/automation/jobs/{j['id']}/retry")
+    assert r.status_code == 201
+    new = st.get(r.json()["id"])
+    assert new["text"] == "create a calculator in Lawyer AI" and new["project"] == "Lawyer AI" and new["state"] == "queued"
+    assert new["meta"]["approved"] == "yes" and new["meta"]["pbi_hint"] == "2123" and new["meta"]["retry_of"] == j["id"]
+
+
+def test_the_worker_gets_the_shared_claude_account_and_a_full_account_switches_the_app(tmp_path):
+    app = FastAPI()
+    app.include_router(automation_routes.router)
+    app.state.automation = make(tmp_path)
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(worker_token="t0k")
+
+    class Usage:
+        active = "Madhavan"
+        _tokens = {"Madhavan": "tok-madhavan", "Dhamu": "tok-dhamu"}
+
+        def active_token(self):
+            return self._tokens.get(self.active, "")
+
+    class Switcher:
+        async def switch_away(self, label):
+            if label != Usage.active:
+                return None
+            Usage.active = "Dhamu"
+            return "Dhamu"
+    app.state.claude_usage, app.state.switcher = Usage(), Switcher()
+    c = TestClient(app)
+    h = {"X-Worker-Token": "t0k"}
+    assert c.get("/api/automation/worker/claude").status_code == 401                      # only the worker may ask for a token
+    assert c.get("/api/automation/worker/claude", headers={"X-Worker-Token": "wrong"}).status_code == 401
+    assert c.get("/api/automation/worker/claude", headers=h).json() == {"label": "Madhavan", "token": "tok-madhavan"}
+    r = c.post("/api/automation/worker/claude/limit?label=Madhavan", headers=h).json()      # Madhavan's account is full
+    assert r == {"switched": True, "label": "Dhamu", "token": "tok-dhamu"}
+    assert c.post("/api/automation/worker/claude/limit?label=Madhavan", headers=h).json()["switched"] is False    # somebody already moved the app on
+    app.state.claude_usage = None                                                           # no shared accounts: the worker uses its PC's own login
+    assert c.get("/api/automation/worker/claude", headers=h).json() == {"label": "", "token": ""}
+
+
+def test_the_git_picture_of_a_job_shows_branches_what_they_were_cut_from_commits_and_pull_requests(tmp_path):
+    from app.services.automation_store import git_info
+
+    st = make(tmp_path)
+    j = st.create("auto", "create a calculator in Lawyer AI", "a@x.com")
+    st.claim("w")
+    st.event(j["id"], "step", "Working on branch feature/2123-calculator (from development)", {"branch": "feature/2123-calculator"})
+    st.event(j["id"], "commit", "6072d4d Implement calculator calculation engine (took 79s)", {"sha": "6072d4d", "task": "2124"})
+    st.event(j["id"], "commit", "be69f35 Add calculator to Lawyer AI navigation (took 54s)", {"sha": "be69f35"})
+    st.event(j["id"], "pr", "Pull request !285 into development (435 changed lines). Reviewers: eazhumalai, dhamu",
+             {"url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/Lawyer%20AI/pullrequest/285", "branch": "feature/2123-calculator", "lines": "435"})
+    st.event(j["id"], "step", "Working on branch feature/2123-calculator-part2 (from feature/2123-calculator)", {"branch": "feature/2123-calculator-part2"})
+    st.event(j["id"], "commit", "f1bd6f2 Write unit tests (took 57s)", {"sha": "f1bd6f2"})
+    st.event(j["id"], "pr", "Pull request !286 into feature/2123-calculator (253 changed lines).", {"url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/Lawyer%20AI/pullrequest/286", "branch": "feature/2123-calculator-part2"})
+    g = git_info(st.get(j["id"]))
+    assert g["repo"] == "Lawyer AI" and g["project"] == "Lawyer AI"
+    one, two = g["branches"]
+    assert one["name"] == "feature/2123-calculator" and one["from"] == "development" and [c["sha"] for c in one["commits"]] == ["6072d4d", "be69f35"]
+    assert one["commits"][0]["title"] == "Implement calculator calculation engine"
+    assert one["pr"]["id"] == 285 and one["pr"]["target"] == "development" and one["pr"]["lines"] == 435 and one["pr"]["reviewers"] == ["eazhumalai", "dhamu"]
+    assert two["name"] == "feature/2123-calculator-part2" and two["from"] == "feature/2123-calculator" and two["pr"]["id"] == 286 and two["pr"]["target"] == "feature/2123-calculator"
+    row = st.list()[0]
+    assert row["git"]["branches"][1]["from"] == "feature/2123-calculator"                       # the list and the dashboard get it too
+    assert st.summary()["now"][0]["branch"] == "feature/2123-calculator-part2" if st.summary()["now"] else True
+
+
+def test_the_live_state_of_pull_requests_is_stored_and_listed(tmp_path):
+    app = FastAPI()
+    app.include_router(automation_routes.router)
+    st = make(tmp_path)
+    app.state.automation = st
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(worker_token="t0k")
+    c = TestClient(app)
+    j = st.create("auto", "calculator", "a@x.com")
+    pr = {"id": 285, "source": "feature/x", "target": "development", "url": "https://x/pr/285", "status": "active", "merge": "succeeded", "created": 1.0, "stage": "dev", "lines": 435,
+          "threads": 2, "reviewers": [{"name": "Eazhumalai", "vote": 10, "required": True}, {"name": "Dhamu", "vote": 0, "required": False}]}
+    assert c.post(f"/api/automation/worker/jobs/{j['id']}/live", json={"prs": [pr]}).status_code == 401           # only the worker
+    r = c.post(f"/api/automation/worker/jobs/{j['id']}/live", headers={"X-Worker-Token": "t0k"}, json={"prs": [pr]})
+    assert r.status_code == 200
+    live = st.list()[0]["live"]
+    assert live["prs"][0]["reviewers"][0] == {"name": "Eazhumalai", "vote": 10, "required": True} and live["prs"][0]["threads"] == 2 and live["at"] > 0
+
+
+def test_only_an_admin_can_accept_or_decline_and_the_worker_receives_it(tmp_path):
+    app = FastAPI()
+    app.include_router(automation_routes.router)
+    st = make(tmp_path)
+    app.state.automation = st
+    j = st.create("auto", "calculator", "a@x.com")
+    st.set_live(j["id"], [{"id": 285, "status": "active", "reviewers": []}])
+    for admin, code in ((False, 403), (True, 200)):
+        app.dependency_overrides[get_settings] = lambda a=admin: SimpleNamespace(worker_token="t0k", admin_users=("a@x.com",) if a else ())
+        app.dependency_overrides[get_current_session] = lambda: SimpleNamespace(user=SimpleNamespace(email="a@x.com", name="Abi"))
+        c = TestClient(app)
+        assert c.post(f"/api/automation/jobs/{j['id']}/pr/285/accept").status_code == code
+    assert c.post(f"/api/automation/jobs/{j['id']}/pr/999/accept").status_code == 409      # not an open pull request of this job
+    assert c.post(f"/api/automation/jobs/{j['id']}/pr/285/merge-it").status_code == 409
+    got = c.post(f"/api/automation/worker/jobs/{j['id']}/pr-actions", headers={"X-Worker-Token": "t0k"}).json()["actions"]
+    assert [(a["pr"], a["do"]) for a in got] == [(285, "accept")]
+    assert c.post(f"/api/automation/worker/jobs/{j['id']}/pr-actions", headers={"X-Worker-Token": "t0k"}).json()["actions"] == []   # taken once

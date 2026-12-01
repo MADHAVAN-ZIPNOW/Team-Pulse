@@ -6,6 +6,20 @@ import { VoiceOrb } from "../components/VoiceOrb";
 import { STAGES, STAGE_COLOR, STATE_LABEL, ago, clock, took } from "./autoShared";
 
 function Request({ job }: { job: AutoJob }) {
+  if (job.chat) {  // only talking: no progress bar, no stages, nothing that looks like work
+    return (
+      <li className="rounded-xl border border-slate-800 p-3 opacity-80" style={{ borderLeft: "5px solid #cbd5e1" }}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="text-xs text-slate-400">💬 You said · {clock(job.created)} · {ago(job.created)}</div>
+            <div className="mt-0.5 line-clamp-2 text-base text-slate-200">“{job.text}”</div>
+          </div>
+          <span className="rounded-full bg-slate-700 px-3 py-0.5 text-xs font-semibold text-white">Just chat</span>
+        </div>
+        <div className="mt-1 text-xs text-slate-400">That was only talking. Nothing was created, built or changed.</div>
+      </li>
+    );
+  }
   const stage = job.stage ?? 0;
   const failed = job.state === "failed" || job.state === "cancelled";
   const color = failed ? "#ef4444" : STAGE_COLOR[stage];
@@ -14,7 +28,7 @@ function Request({ job }: { job: AutoJob }) {
     <li className="rounded-xl border border-slate-800 p-3" style={{ borderLeft: `5px solid ${color}` }}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <div className="text-xs text-slate-400">{job.meta?.voice ? "🎙 You said" : "⌨ You typed"} · {clock(job.created)} · {ago(job.created)}</div>
+          <div className="text-xs text-slate-400">{job.meta?.source === "test" ? "🧪 Test run by Claude (not spoken by you)" : job.meta?.voice ? "🎙 You said" : "⌨ You typed"} · {clock(job.created)} · {ago(job.created)}</div>
           <div className="mt-0.5 line-clamp-2 text-base font-semibold text-slate-200">“{job.text}”</div>
         </div>
         <span className="rounded-full px-3 py-0.5 text-xs font-semibold text-white" style={{ background: color }}>{STATE_LABEL[job.state] ?? job.state}</span>
@@ -41,10 +55,13 @@ function Request({ job }: { job: AutoJob }) {
       </ol>
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400">
         <span>{pct}% · {took(job)}</span>
-        {job.branch && <span>🌿 {job.branch}</span>}
+        {job.git?.branches?.length ? <span title="the branch Claude works on, and the branch it was cut from">🌿 {job.git.branches[job.git.branches.length - 1].name} ← {job.git.branches[job.git.branches.length - 1].from || "…"}{job.git.repo ? ` · ${job.git.repo}` : ""}</span> : job.branch ? <span>🌿 {job.branch}</span> : null}
         {job.preview && <a href={job.preview.url} target="_blank" rel="noreferrer" className="font-semibold text-emerald-600 underline">🖥 Open on localhost</a>}
         {job.pr && <a href={job.pr} target="_blank" rel="noreferrer" className="text-sky-600 underline">Open the pull request</a>}
         {job.lastEvent && <span className="min-w-0 truncate">Now: {job.lastEvent}</span>}
+        {(job.state === "failed" || job.state === "cancelled") && (
+          <button onClick={() => api.autoRetry(job.id).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-sky-600 px-4 py-1 text-xs font-bold text-white" title="Continue from where it stopped; what is done and what you approved is reused">↻ Retry</button>
+        )}
         {(job.state === "queued" || job.state === "working") && (
           <button onClick={() => api.autoCancel(job.id).then(() => window.dispatchEvent(new Event("auto-reload")))} className="underline">Cancel</button>
         )}

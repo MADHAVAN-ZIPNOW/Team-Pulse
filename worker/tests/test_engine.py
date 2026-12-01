@@ -21,6 +21,7 @@ class FakeAz:
         self.prs, self.states, self.created, self.comments = {}, {}, [], {}
         self.open, self.existing_pr = [], None
         self.created_extra = []
+        self.retargets = []
 
     def git_env(self): return {}
     def repos(self, project): return [{"id": "r1", "name": "shop", "remoteUrl": str(self.remote), "defaultBranch": "refs/heads/main"}]
@@ -36,11 +37,13 @@ class FakeAz:
     def set_state(self, wid, cands): self.states[wid] = cands[0]; return cands[0]
     def find_person(self, name): return {"id": "id-" + name, "name": name}
     def pr_url(self, project, repo, i): return f"https://x/pr/{i}"
+    def retarget_pr(self, rid, project, i, target): self.prs[i]["target"] = target; self.retargets.append((i, target))
     def create_pr(self, rid, project, source, target, title, desc, reviewers, items):
         i = len(self.prs) + 1
         self.prs[i] = {"source": source, "target": target, "title": title, "desc": desc, "reviewers": reviewers, "status": "active"}
         return {"pullRequestId": i}
-    def pr(self, rid, project, i): return {"status": self.prs[i]["status"], "mergeStatus": self.prs[i].get("merge", "succeeded")}
+    def pr(self, rid, project, i): return {"status": self.prs[i]["status"], "mergeStatus": self.prs[i].get("merge", "succeeded"),
+                                           "reviewers": [{"displayName": "Eazhumalai", "vote": self.prs[i].get("vote", 0), "isRequired": True}, {"displayName": "Dhamu", "vote": 0}]}
     def pr_threads_open(self, rid, project, i): return self.comments.get(i, [])
     def reply(self, rid, project, i, tid, text): self.comments[i] = []
     def create_item(self, project, wtype, title, desc="", parent=None, iteration=None, tags="", assigned_to=""):
@@ -72,6 +75,7 @@ def world(tmp_path):
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
     git("init", "-q", "-b", "main", cwd=seed)
     (seed / "app.py").write_text("x = 1\n")
+    (seed / "package-lock.json").write_text("{}\n")                       # a file nobody may disturb
     git("add", "-A", cwd=seed)
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init", cwd=seed)
     git("remote", "add", "origin", str(remote), cwd=seed)
@@ -487,3 +491,168 @@ def test_a_project_claude_created_needs_no_approval(world):
     e.job_approval = lambda jid: (_ for _ in ()).throw(AssertionError("must not ask in a project Claude owns"))
     e.handle({"id": "jg5", "kind": "feature", "text": "x", "project": "P", "by": "a@x.com", "meta": {}}, rep)
     assert not finished and not any(k == "approval" for k, *_ in events)
+
+
+def test_one_empty_answer_from_claude_does_not_fail_the_job(world):
+    e, az, rep, events, finished, remote, ask = world
+    import brain as brain_mod
+    state = {"failed": False}
+    real = e.ask
+
+    def flaky(prompt, cwd=None, code=False):
+        if code and not state["failed"]:
+            state["failed"] = True
+            raise brain_mod.BrainError("Claude failed: no answer")        # the first coding run of the job gives no answer
+        return real(prompt, cwd=cwd, code=code)
+    e.ask = flaky
+    e.handle(JOB, rep)
+    assert not finished, [x for x in events if x[0] == "error"]
+    assert any(k == "note" and "Trying once more" in t for k, t, _ in events) and az.prs
+
+
+def test_a_coding_run_that_ends_without_a_summary_counts_as_done(tmp_path, monkeypatch):
+    import brain as brain_mod, sys
+
+    if sys.platform == "win32":
+        f = tmp_path / "quiet.cmd"
+        f.write_text("@echo off\r\nrem does the work and prints nothing\r\n")
+    else:
+        f = tmp_path / "quiet.sh"
+        f.write_text("#!/bin/sh\ncat > /dev/null\n")
+        f.chmod(0o755)
+    monkeypatch.setattr(brain_mod, "claude_path", lambda: str(f))
+    assert brain_mod.ask("do it", cwd=str(tmp_path), code=True) == "(finished without a written summary)"
+    import pytest
+    with pytest.raises(brain_mod.BrainError):                                   # a question (no code run) with no answer is still an error
+        brain_mod.ask("what is 2+2", cwd=str(tmp_path), code=False)
+
+
+def test_a_retry_skips_the_question_already_answered_and_reuses_the_pbi_it_made(world):
+    e, az, rep, events, finished, remote, ask = world
+    plan = {"repo": "shop", "new_repo": "", "pbi": {"title": "Calculator", "description": ""}, "tasks": [{"title": "Logic", "description": ""}]}
+    e.ask_json = lambda p: plan
+    e.job_approval = lambda jid: (_ for _ in ()).throw(AssertionError("an approved job is not asked again"))
+    e.handle({"id": "jr1", "kind": "feature", "text": "build a calculator", "project": "P", "by": "a@x.com",
+              "meta": {"approved": "yes", "pbi_hint": "7", "retry_of": "old"}}, rep)
+    assert not finished, [x for x in events if x[0] == "error"]
+    assert az.created == []                                              # PBI 7 (and its open sub-tasks) were reused: nothing new was made
+    assert any(k == "note" and "already approved" in t for k, t, _ in events) and not any(k == "approval" for k, *_ in events)
+    assert az.prs and az.prs[1]["source"].startswith("feature/7-")
+
+
+def test_claudes_own_unfinished_work_is_cleaned_up_before_the_next_run(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.handle(JOB, rep)
+    folder = e.cfg.home / "p" / "shop"
+    (folder / "half_done.py").write_text("x = 1\n")                        # a run that died left a file behind on the feature branch
+    events.clear(); finished.clear()
+    e.handle({**JOB, "id": "j2"}, rep)
+    assert not finished, [x for x in events if x[0] == "error"]
+    assert any(k == "note" and "Cleaned up" in t for k, t, _ in events)
+
+
+def test_existing_code_is_never_disturbed(world):
+    e, az, rep, events, finished, remote, ask = world
+
+    def careless(prompt, cwd=None, code=False):
+        if code and "senior engineer" in prompt:
+            (Path(cwd) / "app.py").unlink()                                  # deletes an existing file
+            (Path(cwd) / "package-lock.json").write_text('{"changed": true}\n')   # edits a lock file
+            (Path(cwd) / "feature_calc.py").write_text("def add(a, b):\n    return a + b\n")   # the real work: a NEW file
+        return "did it"
+    e.ask = careless
+    e.handle(JOB, rep)
+    assert not finished, [x for x in events if x[0] == "error"]
+    folder = e.cfg.home / "p" / "shop"
+    shown = subprocess.run(["git", "show", f"{az.prs[1]['source']}:app.py"], cwd=remote, capture_output=True, text=True).stdout
+    lock = subprocess.run(["git", "show", f"{az.prs[1]['source']}:package-lock.json"], cwd=remote, capture_output=True, text=True).stdout
+    assert shown == "x = 1\n" and lock == "{}\n"                            # the deleted file is back and the lock file is untouched
+    assert subprocess.run(["git", "cat-file", "-e", f"{az.prs[1]['source']}:feature_calc.py"], cwd=remote).returncode == 0   # the new work is there
+    assert any(k == "note" and "Kept the existing code safe" in t and "app.py" in t and "package-lock.json" in t for k, t, _ in events)
+    assert "Existing code touched\nNone. Only new files were added." in az.prs[1]["desc"]
+
+
+def test_the_coding_prompt_carries_the_engineering_rules_and_the_do_not_disturb_rule(world):
+    e, az, rep, events, finished, remote, ask = world
+    prompts = []
+    real = e.ask
+
+    def spy(prompt, cwd=None, code=False):
+        if code:
+            prompts.append(prompt)
+        return real(prompt, cwd=cwd, code=code)
+    e.ask = spy
+    e.handle(JOB, rep)
+    p = prompts[0]
+    assert "senior engineer" in p and "THIS IS A LIVE CODEBASE" in p and "NEW files" in p and "smallest possible edit" in p
+    assert "no placeholders" in p and "git diff" in p and "which existing files you had to touch" in p
+    e.mark_owned("P")                                                         # a project Claude created: its own code, so no do-not-disturb rule
+    prompts.clear()
+    e.handle({**JOB, "id": "j9"}, rep)
+    assert prompts and "THIS IS A LIVE CODEBASE" not in prompts[0] and "senior engineer" in prompts[0]
+
+
+def test_protected_paths_are_recognised():
+    import engine
+    for path in ("frontend/package.json", "requirements.txt", "backend/pyproject.toml", "App/App.csproj", "package-lock.json", "web/yarn.lock", ".github/workflows/ci.yml", "azure-pipelines.yml", "Dockerfile", "docker-compose.yml", ".env", ".env.local", "keys/server.pem"):
+        assert engine.protected(path), path
+    for path in ("src/app.py", "README.md", "feature/calc.ts", "src/package.jsonl"):
+        assert not engine.protected(path), path
+
+
+def test_the_tests_run_in_the_project_that_was_changed_not_only_at_the_repo_root(world, tmp_path):
+    e, az, rep, events, finished, remote, ask = world
+    repo = tmp_path / "bigrepo"
+    (repo / "frontend" / "src" / "modules" / "calc").mkdir(parents=True)
+    (repo / "frontend" / "package.json").write_text('{"scripts": {"test": "echo ok"}}')
+    (repo / "backend" / "tests").mkdir(parents=True)
+    (repo / "backend" / "tests" / "test_x.py").write_text("def test_x():\n    assert True\n")
+    (repo / "docs").mkdir()
+    assert e.project_roots(repo, ["frontend/src/modules/calc/calc.js"]) == [repo / "frontend"]            # a changed file: its own project
+    assert e.project_roots(repo, ["frontend/src/modules/calc/", "backend/app/x.py"]) == [repo / "frontend", repo / "backend"]
+    assert e.project_roots(repo, ["docs/readme.md"]) == [repo]                                           # nothing specific: the repo root
+    assert e.project_roots(repo, []) == [repo]
+
+
+def test_a_stacked_pull_request_is_moved_to_development_when_the_one_under_it_is_merged(world, monkeypatch):
+    e, az, rep, events, finished, remote, ask = world
+    monkeypatch.setattr(eng, "PR_LIMIT", 30)
+    ask.lines = 40
+    e.handle(JOB, rep)
+    assert len(az.prs) == 2 and az.prs[2]["target"] == az.prs[1]["source"]        # part 2 is stacked on part 1
+    e.follow(lambda jid: rep)
+    assert az.prs[2]["target"] == az.prs[1]["source"] and az.retargets == []       # nothing is merged yet: it stays stacked
+    az.prs[1]["status"] = "completed"
+    e.follow(lambda jid: rep)
+    assert az.retargets == [(2, "development")] and az.prs[2]["target"] == "development"       # part 1 is merged: part 2 now goes into development
+    assert any(k == "step" and "now targets development" in t for k, t, _ in events)
+    assert len(az.prs) == 2                                                          # and no release pull request yet: part 2 is still open
+    az.prs[2]["status"] = "completed"
+    e.follow(lambda jid: rep)
+    assert az.prs[3]["source"] == "development" and az.prs[3]["target"] == "main"   # only now the release pull request
+
+
+def test_the_live_review_state_of_the_pull_requests_is_reported_when_it_changes(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.handle(JOB, rep)
+    lives = []
+    rep.live = lambda prs: lives.append(prs)
+    e.follow(lambda jid: rep)
+    assert len(lives) == 1 and lives[0][0]["id"] == 1 and lives[0][0]["status"] == "active" and lives[0][0]["target"] == "development"
+    assert lives[0][0]["reviewers"] == [{"name": "Eazhumalai", "vote": 0, "required": True}, {"name": "Dhamu", "vote": 0, "required": False}]
+    e.follow(lambda jid: rep)
+    assert len(lives) == 1                                                         # nothing changed: nothing is sent again
+    az.prs[1]["vote"] = 10                                                          # Ezhumalai approves
+    e.follow(lambda jid: rep)
+    assert len(lives) == 2 and lives[1][0]["reviewers"][0]["vote"] == 10
+
+
+def test_an_admins_accept_and_decline_are_done_in_azure_devops(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.handle(JOB, rep)
+    done = []
+    az.accept_pr = lambda rid, project, i: (done.append(("accept", i)), az.prs[i].update(status="completed"))
+    az.decline_pr = lambda rid, project, i: (done.append(("decline", i)), az.prs[i].update(status="abandoned"))
+    rep.actions = lambda: [{"pr": 1, "do": "accept", "by": "Abi"}]
+    e.follow(lambda jid: rep)
+    assert done == [("accept", 1)] and any("accepted by Abi" in x[1] for x in events)

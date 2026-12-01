@@ -271,6 +271,19 @@ class Azdo:
         }
         return self.call("POST", self.u(project, f"git/repositories/{repo_id}/pullrequests"), body)
 
+    def retarget_pr(self, repo_id: str, project: str, pr_id: int, target: str) -> None:
+        """Point a pull request at another branch (a stacked pull request moves to `development` once the one under it has been merged)."""
+        self.call("PATCH", self.u(project, f"git/repositories/{repo_id}/pullrequests/{pr_id}"), {"targetRefName": f"refs/heads/{target}"})
+
+    def accept_pr(self, repo_id: str, project: str, pr_id: int) -> None:
+        """Complete (merge) a pull request. Azure DevOps still enforces its own branch policies and says no if one is not met."""
+        info = self.pr(repo_id, project, pr_id)
+        self.call("PATCH", self.u(project, f"git/repositories/{repo_id}/pullrequests/{pr_id}"),
+                  {"status": "completed", "lastMergeSourceCommit": info["lastMergeSourceCommit"], "completionOptions": {"deleteSourceBranch": False, "mergeStrategy": "noFastForward"}})
+
+    def decline_pr(self, repo_id: str, project: str, pr_id: int) -> None:
+        self.call("PATCH", self.u(project, f"git/repositories/{repo_id}/pullrequests/{pr_id}"), {"status": "abandoned"})
+
     def pr(self, repo_id: str, project: str, pr_id: int) -> dict[str, Any]:
         return self.call("GET", self.u(project, f"git/repositories/{repo_id}/pullrequests/{pr_id}"))
 

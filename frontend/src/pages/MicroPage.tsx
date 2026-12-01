@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, type MicroSummary } from "../lib/api";
+import { api, type LiveWork, type MicroSummary } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
 import { ErrorState, Spinner } from "../components/common";
 import { Pager } from "../components/Pager";
+import { GitFlow } from "../components/GitFlow";
 import { STAGES, STAGE_COLOR, STATE_LABEL, ago, clock, duration, took } from "./autoShared";
 
 /* Micro Management: a live, colourful view of what Claude is doing. Every number comes from the real jobs the worker reported; nothing is sample data. */
@@ -29,6 +30,7 @@ function Timeline({ id, per }: { id: string; per: number }) {
   const at = Math.min(page, pages - 1);
   return (
     <div className="flex h-full flex-col gap-2">
+      {at === 0 && <div className="shrink-0 rounded-xl border border-slate-800 p-3"><div className="mb-1 text-xs font-bold text-slate-400">🌿 Where the work is</div><GitFlow git={job.data?.git} /></div>}
       <ol className="ml-2 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden border-l-2 border-slate-800 pl-4 text-sm">
         {evs.length === 0 && <li className="text-slate-400">No steps yet.</li>}
         {evs.slice(at * per, (at + 1) * per).map((e, i) => {
@@ -54,12 +56,86 @@ function Timeline({ id, per }: { id: string; per: number }) {
   );
 }
 
+function CountUp({ value }: { value: number }) {
+  const [shown, setShown] = useState(value);
+  const from = useRef(value);
+  useEffect(() => {
+    const a = from.current, t0 = performance.now();
+    if (a === value) return;
+    let raf = 0;
+    const step = (t: number) => {
+      const k = Math.min(1, (t - t0) / 700);
+      setShown(Math.round(a + (value - a) * (1 - Math.pow(1 - k, 3))));
+      if (k < 1) raf = requestAnimationFrame(step); else from.current = value;
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <>{shown}</>;
+}
+
+const VOTE: Record<number, { icon: string; text: string; color: string }> = {
+  10: { icon: "✅", text: "approved", color: "#10b981" }, 5: { icon: "👍", text: "approved with suggestions", color: "#10b981" }, 0: { icon: "⏳", text: "has not reviewed yet", color: "#f59e0b" },
+  [-5]: { icon: "✋", text: "waiting for the author", color: "#f97316" }, [-10]: { icon: "⛔", text: "rejected", color: "#ef4444" },
+};
+
+function ReviewBox({ work, admin, now, onChanged, compact }: { work: LiveWork[]; admin: boolean; now: number; onChanged: () => void; compact?: boolean }) {
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  const act = async (job: string, pr: number, what: "accept" | "decline") => {
+    if (!window.confirm(what === "accept" ? `Accept (merge) pull request !${pr} in Azure DevOps?` : `Decline (abandon) pull request !${pr} in Azure DevOps?`)) return;
+    setBusy(`${job}${pr}`); setErr("");
+    try { await api.autoPr(job, pr, what); onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : "Could not do that."); } finally { setBusy(""); }
+  };
+  if (!work.length) return <div className="m-auto text-center text-sm text-slate-400"><div className="text-4xl" aria-hidden>🌿</div>No pull request is open right now.</div>;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <p className="rounded-xl bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
+        <b>Waiting for review needs nothing from you.</b> The reviewers (Ezhumalai and Dhamu) review and merge in Azure DevOps. Claude sees it, answers their comments, and raises the release pull request to main by itself.
+        {admin ? " As an admin you can also accept or decline here." : ""}
+      </p>
+      {err && <p role="alert" className="text-xs text-red-400">{err}</p>}
+      <ul className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+        {work.slice(0, compact ? 1 : 3).map((w) => (
+          <li key={w.job} className="rounded-xl border border-slate-800 p-3">
+            <div className="truncate text-sm font-semibold">{w.text}</div>
+            {w.prs.filter((p) => p.status === "active").slice(0, 3).map((p) => (
+              <div key={p.id} className="mt-2 rounded-lg bg-slate-950 p-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <a href={p.url} target="_blank" rel="noreferrer" className="font-bold text-sky-400 underline">!{p.id}</a>
+                  <span className="truncate text-slate-300">{p.source} → <b>{p.target}</b></span>
+                  <span className="text-slate-500">{p.lines ? `${p.lines} lines · ` : ""}open {duration(now - p.created)}</span>
+                  {p.merge === "conflicts" && <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-red-300">conflicts: Claude is fixing</span>}
+                  {p.threads > 0 && <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-violet-300">💬 {p.threads} open comment{p.threads === 1 ? "" : "s"}</span>}
+                </div>
+                <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+                  {p.reviewers.map((r) => { const v = VOTE[r.vote] ?? VOTE[0]; return <li key={r.name} style={{ color: v.color }} title={`${r.name} ${v.text}`}>{v.icon} {r.name.split(" ")[0]} <span className="text-slate-500">{v.text}</span></li>; })}
+                </ul>
+                {admin && (
+                  <div className="mt-2 flex gap-2">
+                    {w.pending.includes(p.id) ? <span className="text-amber-300">⏳ Claude is doing it in Azure DevOps…</span> : (
+                      <>
+                        <button disabled={!!busy} onClick={() => void act(w.job, p.id, "accept")} className="rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white disabled:opacity-50">✔ Accept</button>
+                        <button disabled={!!busy} onClick={() => void act(w.job, p.id, "decline")} className="rounded-lg bg-red-600 px-3 py-1 font-bold text-white disabled:opacity-50">✖ Decline</button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Kpi({ label, value, hint, from, to, icon, spark }: { label: string; value: ReactNode; hint?: string; from: string; to: string; icon: string; spark?: number[] }) {
   const max = Math.max(1, ...(spark ?? [0]));
   return (
     <div className="relative overflow-hidden rounded-2xl p-4 text-white shadow-md" style={{ background: `linear-gradient(135deg, ${from}, ${to})` }}>
       <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wide opacity-90"><span>{label}</span><span className="text-lg" aria-hidden>{icon}</span></div>
-      <div className="mt-1 text-3xl font-bold leading-tight">{value}</div>
+      <div className="mt-1 text-3xl font-bold leading-tight">{typeof value === "number" ? <CountUp value={value} /> : value}</div>
       {hint && <div className="text-xs opacity-90">{hint}</div>}
       {spark && spark.some((v) => v > 0) && (
         <svg viewBox="0 0 100 24" className="mt-2 h-6 w-full" preserveAspectRatio="none" aria-hidden>
@@ -182,15 +258,19 @@ export function MicroPage() {
   const data = useAsync(() => api.autoMicro(startS - (startS % 60), preset === "custom" ? endS : undefined), [preset, from, to, startS - (startS % 60)], !bad);
   const [open, setOpen] = useState("");
   const [height, setHeight] = useState(() => window.innerHeight);
+  const [tick, setTick] = useState(() => Date.now());
+  const [fresh, setFresh] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setTick(Date.now()), 1000); return () => clearInterval(t); }, []);
   useEffect(() => {
     const f = () => setHeight(window.innerHeight);
     window.addEventListener("resize", f);
-    const t = setInterval(() => { data.reload(); me.reload(); }, 5000);
+    const t = setInterval(() => { data.reload(); me.reload(); }, 3000);
     return () => { window.removeEventListener("resize", f); clearInterval(t); };
   }, [data.reload, me.reload]);
   // keep showing the last numbers while new dates load, so the date bar never disappears
   const lastGood = useRef(data.data);
   if (data.data) lastGood.current = data.data;
+  useEffect(() => { if (data.data) setFresh(Date.now()); }, [data.data]);
   const current = data.data ?? lastGood.current;
   if (!current) return <div className="p-4">{data.error ? <ErrorState message={data.error} onRetry={data.reload} /> : <Spinner label="Loading…" />}</div>;
   const { summary: s, jobs } = current;
@@ -202,6 +282,10 @@ export function MicroPage() {
   const perSteps = Math.max(2, Math.min(7, Math.floor((height - 380) / 78)));
   const feedMax = Math.max(3, Math.min(9, Math.floor((height - 400) / 52)));
   const openJob = jobs.find((j) => j.id === open);
+  const nowS = tick / 1000;
+  const secAgo = Math.max(0, Math.round((tick - fresh) / 1000));
+  const isAdmin = me.data?.isAdmin === true;
+  const openPrs = s.openPrs ?? [];
 
   const slides: ReactNode[] = [];
   const titles: string[] = [];
@@ -212,7 +296,8 @@ export function MicroPage() {
       <header className="shrink-0 rounded-2xl p-4 text-white shadow-lg" style={{ background: "linear-gradient(120deg,#4f46e5,#7c3aed 45%,#ec4899)" }}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-extrabold">Micro Management</h1>
+            <h1 className="flex items-center gap-3 text-xl font-extrabold">Micro Management
+              <span className="flex items-center gap-1.5 rounded-full bg-black/25 px-2.5 py-0.5 text-[11px] font-bold tracking-wider"><span className="h-2 w-2 animate-ping rounded-full bg-emerald-300" />LIVE · updated {secAgo}s ago</span></h1>
             <p className="text-sm opacity-90">Everything Claude does for the team: what you asked, each step, how long it took.</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -265,6 +350,7 @@ export function MicroPage() {
                 <div className="min-w-0 text-sm">
                   <div className="truncate font-semibold">{n.text}</div>
                   <div className="text-xs font-semibold" style={{ color: STAGE_COLOR[n.stage] }}>{STAGES[n.stage]}{n.started ? ` · ${duration(Date.now() / 1000 - n.started)}` : ""}</div>
+                  {n.branch && <div className="truncate text-xs text-slate-400">🌿 {n.branch}</div>}
                   <div className="truncate text-xs text-slate-400">{n.last}</div>
                 </div>
               </li>
@@ -272,18 +358,22 @@ export function MicroPage() {
           </ul>
         )}
       </Panel>
-      <Panel title="🧭 Where every request is" accent="#6366f1" full><Pipeline s={s} /></Panel>
+      <Panel title={`👀 Waiting for review · live${openPrs.length ? ` (${openPrs.reduce((n, w) => n + w.prs.filter((p) => p.status === "active").length, 0)})` : ""}`} accent="#f59e0b" full><ReviewBox work={openPrs} admin={isAdmin} now={nowS} onChanged={data.reload} compact /></Panel>
       </div>
     </div>
   );
 
   titles.push("Charts");
   slides.push(
-    <div className="grid h-full gap-3 lg:grid-cols-2">
+    <div className="grid h-full gap-3 lg:grid-cols-3">
+      <Panel title="🧭 Where every request is" accent="#6366f1" full><Pipeline s={s} /></Panel>
       <Panel title="🍩 Requests by state" accent="#10b981" full><Donut s={s} /></Panel>
       <Panel title={`📅 Requests per day · ${rangeLabel}`} accent="#f59e0b" full><Daily s={s} /></Panel>
     </div>
   );
+
+  titles.push("Reviews");
+  slides.push(<Panel title="👀 Pull requests waiting for review · live" accent="#f59e0b" full><ReviewBox work={openPrs} admin={isAdmin} now={nowS} onChanged={data.reload} /></Panel>);
 
   titles.push("Activity");
   slides.push(
@@ -339,7 +429,9 @@ export function MicroPage() {
               {jobs.slice(p * perHistory, (p + 1) * perHistory).map((j) => (
                 <li key={j.id} className="py-2">
                   <button onClick={() => setOpen(j.id)} className="flex w-full flex-wrap items-center justify-between gap-2 text-left text-sm">
-                    <span className="min-w-0 flex-1 truncate font-medium">{j.meta?.voice ? "🎙 " : ""}{j.text}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{j.meta?.voice ? "🎙 " : ""}{j.text}
+                      {j.git?.branches?.length ? <span className="ml-2 rounded-full bg-slate-950 px-2 py-0.5 text-[11px] font-normal text-slate-400">🌿 {j.git.branches[j.git.branches.length - 1].name} ← {j.git.branches[j.git.branches.length - 1].from || "…"}</span> : null}
+                    </span>
                     <span className="text-xs text-slate-400">{clock(j.created)} · took {took(j)} · {j.eventCount ?? 0} steps · {j.progress ?? 0}%</span>
                     <span className="rounded-full px-2.5 py-0.5 text-xs font-semibold text-white" style={{ background: STATE_COLOR[j.state] }}>{STATE_LABEL[j.state] ?? j.state}</span>
                   </button>

@@ -19,6 +19,21 @@ import urllib.error
 from pathlib import Path
 
 
+if sys.stdout is None or sys.stderr is None:   # started with pythonw (no console): write the log to a file instead
+    _log = open(Path(__file__).resolve().parent / "worker.log", "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = _log
+
+
+if sys.platform == "win32":   # every program the worker starts (git, az, npm, claude) runs without a console window of its own
+    import subprocess as _sp
+    _popen_init = _sp.Popen.__init__
+
+    def _no_window(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | _sp.CREATE_NO_WINDOW
+        _popen_init(self, *args, **kwargs)
+    _sp.Popen.__init__ = _no_window  # type: ignore[method-assign]
+
+
 def load_env() -> None:
     f = Path(__file__).resolve().parent / ".env"
     if f.is_file():
@@ -44,6 +59,9 @@ def main() -> int:
     if not server.TOKEN:
         print("WORKER_TOKEN is not set (worker/.env).", file=sys.stderr)
         return 2
+    if os.getenv("WORKER_USE_POOL", "1") != "0":   # Claude runs on the same shared account, with the same automatic switching, as the rest of Team Pulse
+        import brain
+        brain.account, brain.on_limit = server.claude_account, server.claude_limit
     cfg = Config()
     az = Azdo(cfg.org)
     engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval)

@@ -79,6 +79,10 @@ class ApproveBody(BaseModel):
     yes: bool
 
 
+class LiveBody(BaseModel):
+    prs: list[dict[str, Any]] = Field(default_factory=list, max_length=12)
+
+
 class FinishBody(BaseModel):
     ok: bool = True
     text: str = Field(default="", max_length=4000)
@@ -204,7 +208,10 @@ async def talk(request: Request, body: TalkBody) -> dict[str, Any]:
 
 @router.get("/jobs/{jid}", dependencies=[Depends(get_current_session)])
 async def one_job(request: Request, jid: str) -> dict[str, Any]:
-    return _job(_store(request), jid)
+    from ..services.automation_store import git_info
+
+    job = _job(_store(request), jid)
+    return {**job, "git": git_info(job)}
 
 
 @router.post("/jobs/{jid}/approve", dependencies=[Depends(require_same_origin)])
@@ -218,6 +225,34 @@ async def approve_job(request: Request, jid: str, body: ApproveBody, session: An
         return {k: v for k, v in st.approve(jid, body.yes).items() if k != "events"}
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/jobs/{jid}/pr/{pr}/{do}", dependencies=[Depends(require_same_origin)])
+async def pr_decision(request: Request, jid: str, pr: int, do: str, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, str]:
+    """An admin accepts (merges) or declines (abandons) one of Claude's pull requests from Team Pulse. Azure DevOps still applies its own branch policies."""
+    from .claude_routes import is_admin
+
+    if not is_admin(session, settings):
+        raise HTTPException(status_code=403, detail="Only an admin can accept or decline a pull request.")
+    st = _store(request)
+    _job(st, jid)
+    try:
+        st.add_pr_action(jid, pr, do, session.user.name or _me(session))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "ok"}
+
+
+@router.post("/jobs/{jid}/retry", status_code=201, dependencies=[Depends(require_same_origin)])
+async def retry_job(request: Request, jid: str, session: Annotated[Session, Depends(get_current_session)]) -> dict[str, Any]:
+    """Continue a request that failed (or was cancelled): a new job that reuses what is already done and what you already approved."""
+    st = _store(request)
+    _job(st, jid)
+    try:
+        job = st.retry(jid, _me(session))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {k: v for k, v in job.items() if k != "events"}
 
 
 @router.post("/jobs/{jid}/cancel", dependencies=[Depends(require_same_origin), Depends(get_current_session)])
@@ -234,15 +269,17 @@ async def micro(request: Request, start: float | None = None, end: float | None 
     tzo = max(-840, min(840, tzo))
     summary = st.summary(start, end, tzo)
     lo, hi = summary["range"]["start"], summary["range"]["end"]
-    jobs = [j for j in st.list() if lo <= j["created"] <= hi]
+    jobs = [j for j in st.list() if lo <= j["created"] <= hi and not j.get("chat")]
     return {"summary": summary, "jobs": jobs[:50], "eventKinds": list(EVENT_KINDS)}
 
 
 @router.get("/status")
-async def status(request: Request, session: Annotated[Session, Depends(get_current_session)]) -> dict[str, Any]:
+async def status(request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, Any]:
     """Is a worker (a team PC) connected, and is Claude switched on for the signed-in person?"""
     st = _store(request)
-    return {"workers": st.workers(), "enabled": st.enabled(_me(session))}
+    from .claude_routes import is_admin
+
+    return {"workers": st.workers(), "enabled": st.enabled(_me(session)), "isAdmin": is_admin(session, settings)}
 
 
 @router.post("/switch", dependencies=[Depends(require_same_origin)])
@@ -260,6 +297,23 @@ async def worker_claim(request: Request, name: str = "worker", who: str = "") ->
     if not who or not st.enabled(who):  # stopped: nothing is handed out
         return {"job": None}
     return {"job": st.claim(name, who)}
+
+
+@router.get("/worker/claude", dependencies=[Depends(_worker)])
+async def worker_claude(request: Request) -> dict[str, str]:
+    """Which shared Claude account the worker should use right now (the same app-wide account, with the same automatic switching, as every other feature).
+    Empty when no shared accounts are set: the worker then uses the Claude login of its own PC."""
+    u = getattr(request.app.state, "claude_usage", None)
+    return {"label": (u.active or "") if u else "", "token": u.active_token() if u else ""}
+
+
+@router.post("/worker/claude/limit", dependencies=[Depends(_worker)])
+async def worker_claude_limit(request: Request, label: str = "") -> dict[str, Any]:
+    """The worker met a usage limit on `label`: the app moves to the best other shared account (and e-mails the admins, like any switch)."""
+    u = getattr(request.app.state, "claude_usage", None)
+    sw = getattr(request.app.state, "switcher", None)
+    moved = await sw.switch_away(label) if (sw and u) else None
+    return {"switched": bool(moved), "label": (u.active or "") if u else "", "token": u.active_token() if u else ""}
 
 
 @router.post("/worker/ping", dependencies=[Depends(_worker)])
@@ -336,6 +390,21 @@ async def worker_event(request: Request, jid: str, body: EventBody) -> dict[str,
             except Exception:  # noqa: BLE001 - a mail problem must never break the job
                 logging.getLogger("pr_assistant.automation").warning("Could not e-mail the localhost link", exc_info=True)
     return {"status": "ok"}
+
+
+@router.post("/worker/jobs/{jid}/live", dependencies=[Depends(_worker)])
+async def worker_live(request: Request, jid: str, body: LiveBody) -> dict[str, str]:
+    st = _store(request)
+    _job(st, jid)
+    st.set_live(jid, body.prs)
+    return {"status": "ok"}
+
+
+@router.post("/worker/jobs/{jid}/pr-actions", dependencies=[Depends(_worker)])
+async def worker_pr_actions(request: Request, jid: str) -> dict[str, Any]:
+    st = _store(request)
+    _job(st, jid)
+    return {"actions": st.take_pr_actions(jid)}
 
 
 @router.post("/worker/jobs/{jid}/finish", dependencies=[Depends(_worker)])

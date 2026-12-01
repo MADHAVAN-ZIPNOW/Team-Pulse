@@ -23,6 +23,21 @@ class BrainError(Exception):
     pass
 
 
+# The shared account: set by the worker. `account()` returns (name, token) of the account to use now ("" token = this PC's own login);
+# `on_limit(name)` reports that this account is full and returns the account to use instead.
+account: "Callable[[], tuple[str, str]] | None" = None
+on_limit: "Callable[[str], tuple[str, str]] | None" = None
+_cached: dict = {"label": "", "token": "", "at": 0.0}
+
+
+def _current() -> tuple[str, str]:
+    if account is None:
+        return "", ""
+    if time.time() - _cached["at"] > 60:                 # asked at most once a minute
+        _cached.update(zip(("label", "token"), account()), at=time.time())
+    return _cached["label"], _cached["token"]
+
+
 class StoppedByUser(BrainError):
     """The person pressed Stop while Claude was working."""
 
@@ -45,6 +60,21 @@ def claude_path() -> str:
 
 
 def ask(prompt: str, cwd: str | None = None, code: bool = False, stop: Callable[[], bool] | None = None) -> str:
+    """One Claude run, on the shared account the app is using. If that account is full, the app switches to another and the run is tried once more."""
+    label, token = _current()
+    try:
+        return _ask(prompt, cwd, code, stop, token)
+    except BrainError as exc:
+        if "usage limit" not in str(exc) or on_limit is None or not label:
+            raise
+        new_label, new_token = on_limit(label)
+        _cached.update(label=new_label, token=new_token, at=time.time())
+        if not new_token or new_token == token:
+            raise
+        return _ask(prompt, cwd, code, stop, new_token)
+
+
+def _ask(prompt: str, cwd: str | None, code: bool, stop: Callable[[], bool] | None, token: str = "") -> str:
     """One Claude run. `code=True` lets it read and edit files in `cwd` (never commit, push or change branches: the worker does that)."""
     cmd = [claude_path(), "-p", "--output-format", "text"]
     if MODEL:
@@ -54,7 +84,11 @@ def ask(prompt: str, cwd: str | None = None, code: bool = False, stop: Callable[
     else:
         cmd += ["--permission-mode", "plan"]
     work = cwd or tempfile.mkdtemp(prefix="tp-plan-")
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=work, text=True, encoding="utf-8")
+    # no console window for Claude: started from the background worker (which has no console) it otherwise sometimes gets a "console closed" signal and
+    # exits with nothing (exit code 0xC000013A, the old "no answer")
+    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token} if token else None      # the token goes only into this one process, never into a file or a log
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=work, text=True, encoding="utf-8", env=env,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         # wait in short turns so that Stop can cut Claude off at once instead of after the task
         deadline = time.time() + TIMEOUT
@@ -78,6 +112,8 @@ def ask(prompt: str, cwd: str | None = None, code: bool = False, stop: Callable[
             shutil.rmtree(work, ignore_errors=True)
     stdout, stderr = data
     out = (stdout or "").strip()
+    if code and proc.returncode == 0 and not out:   # the work was done in the files; Claude just wrote no closing sentence
+        out = "(finished without a written summary)"
     if proc.returncode or not out:
         why = (stderr or out or "no answer").strip()[-400:]
         if re.search(r"limit|quota|429", why, re.I):

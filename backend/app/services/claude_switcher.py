@@ -76,6 +76,23 @@ class AccountSwitcher:
             await self._apply(old, new, f"{old} reached {cur:.0f}% of its {which} limit", snap, old_used=(cur, which))
             return new
 
+    async def switch_away(self, label: str | None) -> str | None:
+        """An account answered "usage limit" while Automation was using it: move the whole app to the shared account with the most room left.
+        Returns the new account, or None when there is nowhere to go or somebody had already moved the app on."""
+        async with self._lock:
+            u = self.usage
+            old = label or u.active
+            if not old or u.active != old or len(self.tokens) < 2:
+                return None
+            snap = await self.snapshot(force=True)
+            others = [(v if v is not None else 50.0, l) for l, (v, _) in snap.items() if l != old]
+            if not others:
+                return None
+            new = min(others)[1]
+            cur, which = snap.get(old, (None, ""))
+            await self._apply(old, new, f"{old} hit its usage limit while Claude was working on Automation", snap, old_used=(cur if cur is not None else 100.0, which or "usage"))
+            return new
+
     async def pick_best(self, force: bool = False) -> str | None:
         """Use the shared account with the most room left. Without force (the background check after a restart) it is silent and does not
         shuffle people for a small difference; with force (an admin asked for "automatic") it takes the best account whatever the gap."""

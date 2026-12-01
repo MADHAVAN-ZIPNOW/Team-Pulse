@@ -123,11 +123,13 @@ export interface RadarControlState {
   isAdmin: boolean; hours: number[]; mailOn: boolean; mailTo: string[]; language: string; mailReady: boolean; kinds: RadarKind[];
   jobs: { id: string; status: "running" | "done" | "error"; name: string; error: string }[]; timezone: string; storage: string; nextRun: string; missed: string[]; running: boolean;
 }
+export interface GitBranch { name: string; from: string; commits: { sha: string; title: string }[]; pr: { id: number; url: string; target: string; lines: number; release?: boolean } | null }
+export interface GitInfo { repo: string; project: string; branches: GitBranch[] }
 export interface AutoEvent { t: number; kind: string; text: string; meta?: Record<string, string> }
 export interface AutoJob {
   id: string; kind: string; text: string; project: string; by: string; state: string; created: number; started: number | null; ended: number | null;
   worker: string; branch: string; pr: string; events?: AutoEvent[]; eventCount?: number;
-  stage?: number; progress?: number; lastEvent?: string; approvalText?: string; meta?: Record<string, string>;
+  stage?: number; progress?: number; lastEvent?: string; approvalText?: string; chat?: boolean; git?: GitInfo; meta?: Record<string, string>;
   preview?: { url: string; repo: string; project: string; branch: string; t: number };
 }
 export interface MicroSummary {
@@ -138,8 +140,11 @@ export interface MicroSummary {
   previews: { id: string; text: string; by: string; pr: string; state: string; url: string; repo: string; project: string; branch: string; t: number }[];
   stages: number[]; daily: { day: number; asked: number; done: number; failed: number }[];
   feed: { job: string; what: string; t: number; kind: string; text: string }[];
-  now: { id: string; text: string; progress: number; stage: number; started: number | null; last: string }[];
+  serverTime: number; openPrs: LiveWork[];
+  now: { id: string; text: string; progress: number; stage: number; started: number | null; last: string; branch?: string }[];
 }
+export interface LivePr { id: number; source: string; target: string; url: string; status: string; merge: string; created: number; stage: string; lines: number; threads: number; reviewers: { name: string; vote: number; required: boolean }[] }
+export interface LiveWork { job: string; text: string; by: string; state: string; at: number; prs: LivePr[]; pending: number[] }
 export interface AutoWorker { name: string; user: string; online: boolean; seen: number; enabled?: boolean }
 export interface RadarOverview { status: RadarStatus; report: RadarReport | null }
 export interface ExcelLink { available: boolean; url: string }
@@ -241,8 +246,10 @@ export const api = {
     request<AutoJob>("/api/automation/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, text, project, meta }) }),
   autoApprove: (id: string, yes: boolean) =>
     request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ yes }) }),
+  autoRetry: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+  autoPr: (id: string, pr: number, doIt: "accept" | "decline") => request<{ status: string }>(`/api/automation/jobs/${encodeURIComponent(id)}/pr/${pr}/${doIt}`, { method: "POST" }),
   autoCancel: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-  autoWorkers: () => request<{ workers: AutoWorker[]; enabled: boolean }>("/api/automation/status"),
+  autoWorkers: () => request<{ workers: AutoWorker[]; enabled: boolean; isAdmin?: boolean }>("/api/automation/status"),
   autoSwitch: (enabled: boolean) => request<{ enabled: boolean }>("/api/automation/switch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) }),
   autoMicro: (start?: number, end?: number) =>
     request<{ summary: MicroSummary; jobs: AutoJob[] }>(`/api/automation/micro?${qs({ ...(start != null ? { start: String(start) } : {}), ...(end != null ? { end: String(end) } : {}), tzo: String(new Date().getTimezoneOffset()) })}`),

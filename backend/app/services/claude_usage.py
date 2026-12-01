@@ -96,6 +96,10 @@ class ClaudeUsage:
         else:
             os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = self._env_before
 
+    def active_token(self) -> str:
+        """The token of the app-wide account ("" when no shared accounts are set). Only ever handed to the authenticated worker."""
+        return self._tokens.get(self.active or "", "")
+
     def record_event(self, ev: dict) -> None:
         """One finished Claude call from any feature. Memory only; restarts clear it."""
         token = ev.get("token")

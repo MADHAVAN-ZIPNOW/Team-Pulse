@@ -1,7 +1,7 @@
 import type { AutoJob } from "../lib/api";
 
 export const STATE_LABEL: Record<string, string> = {
-  queued: "Waiting for the worker", working: "Claude is working", needs_approval: "Waiting for your OK", waiting_review: "Waiting for review", done: "Done", failed: "Failed", cancelled: "Cancelled",
+  queued: "Waiting for the worker", working: "Claude is working", needs_approval: "Waiting for your OK", waiting_review: "Waiting for reviewers", done: "Done", failed: "Failed", cancelled: "Cancelled",
 };
 export const STATE_TONE: Record<string, "slate" | "green" | "red" | "amber" | "sky"> = {
   queued: "slate", working: "sky", needs_approval: "amber", waiting_review: "amber", done: "green", failed: "red", cancelled: "slate",

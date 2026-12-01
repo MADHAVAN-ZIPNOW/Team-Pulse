@@ -53,6 +53,49 @@ def stage_of(job: dict[str, Any]) -> tuple[int, int]:
     return idx, max(pct, 5) if job["state"] != "done" else 100
 
 
+def is_chat(job: dict[str, Any]) -> bool:
+    """True for a spoken sentence that turned out to be only talking: nothing was created or changed, so it is never counted as work."""
+    return any(e["kind"] == "done" and str(e.get("text", "")).startswith("That was not a work request") for e in job.get("events", []))
+
+
+BRANCH_RE = re.compile(r"^Working on branch (\S+) \(from (\S+)\)$")
+PR_RE = re.compile(r"^(?:Release pull request|Pull request) !(\d+) (?:development )?into (\S+) ?(?:\((\d+) changed lines\))?")
+REPO_URL_RE = re.compile(r"/([^/]+)/_git/([^/]+)/pullrequest/\d+")
+
+
+def git_info(job: dict[str, Any]) -> dict[str, Any]:
+    """Where a job's work lives: the repo, every branch (and the branch it was cut from), its commits and its pull request.
+    Worked out from the steps the worker reported, so it also works for jobs that were reported before this view existed."""
+    import urllib.parse
+
+    branches: list[dict[str, Any]] = []
+    repo = project = ""
+    for e in job.get("events", []):
+        text, meta = str(e.get("text", "")), e.get("meta") or {}
+        m = BRANCH_RE.match(text)
+        if m and e["kind"] == "step":
+            branches.append({"name": m.group(1), "from": m.group(2), "commits": [], "pr": None})
+        elif e["kind"] == "commit" and branches and meta.get("sha"):
+            title = re.sub(r"^[0-9a-f]+ ", "", text)
+            title = re.sub(r" \(took \d+s\)$", "", title)
+            branches[-1]["commits"].append({"sha": str(meta["sha"])[:10], "title": title[:100]})
+        elif e["kind"] == "pr" and meta.get("url"):
+            p = PR_RE.match(text)
+            target = p.group(2) if p else ""
+            rv = re.search(r"Reviewers?: (.+?)\.?$", text)
+            entry = {"id": int(p.group(1)) if p else 0, "url": meta["url"], "target": target, "lines": int(p.group(3)) if p and p.group(3) else 0,
+                     "reviewers": [x.strip() for x in rv.group(1).split(",")] if rv else []}
+            holder = next((b for b in branches if b["name"] == meta.get("branch")), None) or (branches[-1] if branches else None)
+            if holder is not None and not text.startswith("Release"):
+                holder["pr"] = entry
+            elif text.startswith("Release"):
+                branches.append({"name": "development", "from": "", "commits": [], "pr": {**entry, "release": True}})
+            u = REPO_URL_RE.search(urllib.parse.unquote(str(meta["url"])))
+            if u:
+                project, repo = u.group(1), u.group(2)
+    return {"repo": repo, "project": project or job.get("project", ""), "branches": branches}
+
+
 def hide_secrets(text: Any) -> str:
     return SECRET_RE.sub("[hidden]", str(text or ""))[:MAX_TEXT]
 
@@ -117,7 +160,7 @@ class AutomationStore:
             job = self.get(jid)
             if job:
                 idx, pct = stage_of(job)
-                out.append({k: v for k, v in job.items() if k != "events"} | {"eventCount": len(job["events"]), "stage": idx, "progress": pct, "lastEvent": job["events"][-1]["text"][:160] if job["events"] else "",
+                out.append({k: v for k, v in job.items() if k != "events"} | {"eventCount": len(job["events"]), "stage": idx, "progress": pct, "lastEvent": job["events"][-1]["text"][:160] if job["events"] else "", "chat": is_chat(job), "git": git_info(job), "live": job.get("live"), "pendingActions": [{"pr": a["pr"], "do": a["do"]} for a in job.get("pr_actions", [])],
                                                                                           "approvalText": job.get("approval_text", "") if job["state"] == "needs_approval" else ""})
         return out
 
@@ -190,6 +233,65 @@ class AutomationStore:
             self.store.put(f"job_{jid}", job)
             return job
 
+    def retry(self, jid: str, who: str) -> dict[str, Any]:
+        """A new job that continues a failed one: the same request, the answer already given (if the person approved it) and the PBI already made."""
+        with self._lock:
+            old = self.get(jid)
+            if old is None:
+                raise KeyError(jid)
+            if old["state"] not in ("failed", "cancelled") or old["by"] != who.lower():
+                raise ValueError("Only your own failed or cancelled request can be retried.")
+            meta = {k: v for k, v in (old.get("meta") or {}).items() if k not in ("key",)}
+            meta["retry_of"] = jid
+            if old.get("approval") == "yes":
+                meta["approved"] = "yes"                      # the person already said yes to this very work: it is not asked again
+            pbi = next((str(e["meta"]["pbi"]) for e in reversed(old["events"]) if (e.get("meta") or {}).get("pbi", "").isdigit()), "")
+            if pbi:
+                meta["pbi_hint"] = pbi                        # the PBI Claude already created: reuse it, never make a second one
+            return self.create(old["kind"], old["text"], old["by"], old["project"], meta)
+
+    def add_pr_action(self, jid: str, pr: int, do: str, by: str) -> None:
+        """An admin asked to accept or decline a pull request; the worker does it in Azure DevOps at its next look."""
+        if do not in ("accept", "decline"):
+            raise ValueError("Unknown action.")
+        with self._lock:
+            job = self.get(jid)
+            if job is None:
+                raise KeyError(jid)
+            if pr not in [p["id"] for p in ((job.get("live") or {}).get("prs") or [])]:
+                raise ValueError("That pull request is not open.")
+            acts = [a for a in job.get("pr_actions", []) if a["pr"] != pr]
+            acts.append({"pr": pr, "do": do, "by": by, "at": time.time()})
+            job["pr_actions"] = acts
+            self._event(job, "note", f"{by} chose to {do} pull request !{pr}. Claude does it in Azure DevOps now.")
+            self.store.put(f"job_{jid}", job)
+
+    def take_pr_actions(self, jid: str) -> list[dict[str, Any]]:
+        with self._lock:
+            job = self.get(jid)
+            if job is None or not job.get("pr_actions"):
+                return []
+            acts, job["pr_actions"] = job["pr_actions"], []
+            self.store.put(f"job_{jid}", job)
+            return acts
+
+    def set_live(self, jid: str, prs: list[dict[str, Any]]) -> None:
+        """The live review state of the job's pull requests, as the worker sees them in Azure DevOps right now."""
+        clean = []
+        for p in prs[:12]:
+            clean.append({
+                "id": int(p.get("id", 0)), "source": str(p.get("source", ""))[:120], "target": str(p.get("target", ""))[:120], "url": str(p.get("url", ""))[:300],
+                "status": str(p.get("status", ""))[:20], "merge": str(p.get("merge", ""))[:30], "created": float(p.get("created", 0)), "stage": str(p.get("stage", ""))[:10],
+                "lines": int(p.get("lines", 0)), "threads": int(p.get("threads", 0)),
+                "reviewers": [{"name": str(r.get("name", ""))[:80], "vote": int(r.get("vote", 0)), "required": bool(r.get("required", False))} for r in (p.get("reviewers") or [])[:10]],
+            })
+        with self._lock:
+            job = self.get(jid)
+            if job is None:
+                raise KeyError(jid)
+            job["live"] = {"prs": clean, "at": time.time()}
+            self.store.put(f"job_{jid}", job)
+
     def cancel(self, jid: str) -> dict[str, Any]:
         with self._lock:
             job = self.get(jid)
@@ -216,7 +318,7 @@ class AutomationStore:
         everything = [j for j in everything if j]
         end = time.time() if end is None else end
         start = end - 13 * 86400 if start is None else start
-        jobs = [j for j in everything if start <= j["created"] <= end]
+        jobs = [j for j in everything if start <= j["created"] <= end and not is_chat(j)]   # chat is not work: it is never counted
         done = [j for j in jobs if j["state"] == "done" and j["started"] and j["ended"]]
         seconds = [j["ended"] - j["started"] for j in done]
         errors = sum(1 for j in jobs for e in j["events"] if e["kind"] == "error")
@@ -236,8 +338,11 @@ class AutomationStore:
             "stages": self._stage_counts(jobs),
             "daily": self._daily(jobs, start, end, tzo),
             "feed": self._feed(jobs),
-            "range": {"start": start, "end": end},
-            "now": [{"id": j["id"], "text": j["text"][:100], "progress": stage_of(j)[1], "stage": stage_of(j)[0], "started": j["started"], "last": j["events"][-1]["text"][:140] if j["events"] else ""}
+            "range": {"start": start, "end": end}, "serverTime": time.time(),
+            "openPrs": [{"job": j["id"], "text": j["text"][:100], "by": j["by"], "state": j["state"], "at": j["live"]["at"], "prs": j["live"]["prs"], "pending": [x["pr"] for x in j.get("pr_actions", [])]}
+                        for j in everything if j.get("live") and any(p["status"] == "active" for p in j["live"]["prs"]) and j["state"] not in ("cancelled", "failed")][:8],
+            "now": [{"id": j["id"], "text": j["text"][:100], "progress": stage_of(j)[1], "stage": stage_of(j)[0], "started": j["started"], "last": j["events"][-1]["text"][:140] if j["events"] else "",
+                     "branch": (git_info(j)["branches"] or [{"name": ""}])[-1]["name"]}
                     for j in everything if j["state"] == "working"][:4],
         }
 

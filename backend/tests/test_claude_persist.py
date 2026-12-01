@@ -84,3 +84,15 @@ def test_automatic_choice_by_an_admin_takes_the_best_account(tmp_path):
     u.set_active("Monika")
     sw = AccountSwitcher(u, FakeLimits({"Abinaya": 40, "Monika": 50, "Dhamu": 20}), None, dict(TOKENS), None, [], 90)
     assert asyncio.run(sw.pick_best(force=True)) == "Dhamu" and u.active == "Dhamu"
+
+
+def test_an_account_that_hit_its_limit_for_automation_moves_the_whole_app_to_the_roomiest_one(tmp_path):
+    import os
+
+    u = make(tmp_path, default="Abinaya")
+    Mail.sent = 0
+    sw = AccountSwitcher(u, FakeLimits({"Abinaya": 60, "Monika": 85, "Dhamu": 20}), None, dict(TOKENS), Mail(), ["x@y.z"], 90)
+    assert asyncio.run(sw.switch_away("Abinaya")) == "Dhamu"                 # the roomiest other account
+    assert u.active == "Dhamu" and u.active_token() == TOKENS["Dhamu"] and os.environ["CLAUDE_CODE_OAUTH_TOKEN"] == TOKENS["Dhamu"]
+    assert Mail.sent == 1                                                     # the admins are told, like with any switch
+    assert asyncio.run(sw.switch_away("Abinaya")) is None                    # the app had already moved on: nothing happens twice
