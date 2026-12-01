@@ -87,7 +87,7 @@ function ReviewBox({ work, admin, now, onChanged, compact }: { work: LiveWork[];
     setBusy(`${job}${pr}`); setErr("");
     try { await api.autoPr(job, pr, what); onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : "Could not do that."); } finally { setBusy(""); }
   };
-  if (!work.length) return <div className="m-auto text-center text-sm text-slate-400"><div className="text-4xl" aria-hidden>🌿</div>No pull request is open right now.</div>;
+  if (!work.length) return <div className="flex items-center gap-3 text-sm text-slate-400"><div className="text-3xl" aria-hidden>🌿</div><div>No pull request is open right now. Open ones show here live with who approved, comments and Accept / Decline for admins.</div></div>;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <p className="rounded-xl bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
@@ -178,22 +178,6 @@ function Donut({ s }: { s: MicroSummary }) {
         {entries.map(([k, n]) => <li key={k} className="flex items-center gap-2"><span className="h-3 w-3 rounded-full" style={{ background: STATE_COLOR[k] }} />{STATE_LABEL[k] ?? k}: <b>{n}</b></li>)}
       </ul>
     </div>
-  );
-}
-
-function Pipeline({ s }: { s: MicroSummary }) {
-  const max = Math.max(1, ...s.stages);
-  return (
-    <ol className="flex h-full flex-col gap-2">
-      {STAGES.map((name, i) => (
-        <li key={name} className="flex min-h-0 flex-1 items-center gap-3 text-sm">
-          <span className="w-24 shrink-0 text-right text-xs font-semibold text-slate-400">{name}</span>
-          <div className="h-full max-h-12 flex-1 overflow-hidden rounded-lg bg-slate-950">
-            {s.stages[i] > 0 && <div className="flex h-full items-center justify-end rounded-md px-2 text-xs font-bold text-white transition-all duration-700" style={{ width: `${Math.max(8, (s.stages[i] / max) * 100)}%`, background: STAGE_COLOR[i] }}>{s.stages[i]}</div>}
-          </div>
-        </li>
-      ))}
-    </ol>
   );
 }
 
@@ -321,14 +305,14 @@ export function MicroPage() {
         <Kpi label="Commits" value={s.commits} hint={`${s.pushes} pushes`} from="#0ea5e9" to="#2563eb" icon="✔" />
         <Kpi label="Pull requests" value={s.prs} hint="raised by Claude" from="#ec4899" to="#db2777" icon="🔀" />
       </div>
-      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-2">
-      <Panel title="⚡ Working right now" accent="#06b6d4" full>
+      <div className="grid shrink-0 items-start gap-3 lg:grid-cols-2">
+      <Panel title="⚡ Working right now" accent="#06b6d4">
         {!s.now.length ? (
-          <div className="flex h-full flex-col justify-between gap-3">
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-              <div className="text-5xl" aria-hidden>{stopped ? "⏸" : "😌"}</div>
-              <div className="text-lg font-bold text-slate-200">{stopped ? "Claude is stopped" : "Claude is idle"}</div>
-              <p className="max-w-sm text-sm text-slate-400">{stopped ? "Press Start on the Automation page. Until then nothing is done and nothing is touched in Azure DevOps." : "Say a task on the Automation page, or add a sub-task or PBI on the board. It shows up here live, with a progress ring."}</p>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center gap-3">
+              <div className="text-3xl" aria-hidden>{stopped ? "⏸" : "😌"}</div>
+              <div><div className="font-bold text-slate-200">{stopped ? "Claude is stopped" : "Claude is idle"}</div>
+              <p className="text-xs text-slate-400">{stopped ? "Press Start on the Automation page." : "Say a task on the Automation page; it shows up here live."}</p></div>
             </div>
             {jobs.length > 0 && (
               <div className="border-t border-slate-800 pt-2 text-sm">
@@ -358,15 +342,26 @@ export function MicroPage() {
           </ul>
         )}
       </Panel>
-      <Panel title={`👀 Waiting for review · live${openPrs.length ? ` (${openPrs.reduce((n, w) => n + w.prs.filter((p) => p.status === "active").length, 0)})` : ""}`} accent="#f59e0b" full><ReviewBox work={openPrs} admin={isAdmin} now={nowS} onChanged={data.reload} compact /></Panel>
+      <Panel title={`👀 Waiting for review · live${openPrs.length ? ` (${openPrs.reduce((n, w) => n + w.prs.filter((p) => p.status === "active").length, 0)})` : ""}`} accent="#f59e0b"><ReviewBox work={openPrs} admin={isAdmin} now={nowS} onChanged={data.reload} compact /></Panel>
       </div>
+      <section className="flex min-h-0 flex-1 flex-col rounded-2xl border border-slate-800 bg-slate-900 p-4">
+        <h2 className="mb-3 text-sm font-bold text-slate-200">🧭 Where every request is</h2>
+        <ol className="grid min-h-0 flex-1 grid-cols-7 gap-2">
+          {STAGES.map((name, i) => (
+            <li key={name} className="flex flex-col items-center justify-end gap-1 rounded-xl p-2 text-center" style={{ background: `${STAGE_COLOR[i]}18` }}>
+              <span className="text-3xl font-extrabold" style={{ color: STAGE_COLOR[i] }}><CountUp value={s.stages[i] ?? 0} /></span>
+              <span className="text-[11px] font-semibold text-slate-400">{name}</span>
+              <span className="h-1.5 w-full rounded-full" style={{ background: STAGE_COLOR[i], opacity: s.stages[i] ? 1 : 0.2 }} />
+            </li>
+          ))}
+        </ol>
+      </section>
     </div>
   );
 
   titles.push("Charts");
   slides.push(
-    <div className="grid h-full gap-3 lg:grid-cols-3">
-      <Panel title="🧭 Where every request is" accent="#6366f1" full><Pipeline s={s} /></Panel>
+    <div className="grid h-full gap-3 lg:grid-cols-2">
       <Panel title="🍩 Requests by state" accent="#10b981" full><Donut s={s} /></Panel>
       <Panel title={`📅 Requests per day · ${rangeLabel}`} accent="#f59e0b" full><Daily s={s} /></Panel>
     </div>
