@@ -123,6 +123,24 @@ export interface RadarControlState {
   isAdmin: boolean; hours: number[]; mailOn: boolean; mailTo: string[]; language: string; mailReady: boolean; kinds: RadarKind[];
   jobs: { id: string; status: "running" | "done" | "error"; name: string; error: string }[]; timezone: string; storage: string; nextRun: string; missed: string[]; running: boolean;
 }
+export interface AutoEvent { t: number; kind: string; text: string; meta?: Record<string, string> }
+export interface AutoJob {
+  id: string; kind: string; text: string; project: string; by: string; state: string; created: number; started: number | null; ended: number | null;
+  worker: string; branch: string; pr: string; events?: AutoEvent[]; eventCount?: number;
+  stage?: number; progress?: number; lastEvent?: string; meta?: Record<string, string>;
+  preview?: { url: string; repo: string; project: string; branch: string; t: number };
+}
+export interface MicroSummary {
+  jobs: number; byState: Record<string, number>; errors: number; avgSeconds: number | null; commits: number; pushes: number; prs: number;
+  slowest: { id: string; text: string; seconds: number }[];
+  perPerson: { who: string; jobs: number; done: number; failed: number }[]; reviewWaitSeconds: number | null;
+  workers: AutoWorker[]; range: { start: number; end: number };
+  previews: { id: string; text: string; by: string; pr: string; state: string; url: string; repo: string; project: string; branch: string; t: number }[];
+  stages: number[]; daily: { day: number; asked: number; done: number; failed: number }[];
+  feed: { job: string; what: string; t: number; kind: string; text: string }[];
+  now: { id: string; text: string; progress: number; stage: number; started: number | null; last: string }[];
+}
+export interface AutoWorker { name: string; user: string; online: boolean; seen: number; enabled?: boolean }
 export interface RadarOverview { status: RadarStatus; report: RadarReport | null }
 export interface ExcelLink { available: boolean; url: string }
 export interface ChatEvent { type: "status" | "delta" | "error" | "done"; text: string }
@@ -208,6 +226,24 @@ export const api = {
     request<{ id: string }>("/api/radar/control/kinds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   radarKindDelete: (id: string) => request<void>(`/api/radar/control/kinds/${encodeURIComponent(id)}`, { method: "DELETE" }),
   radarRun: () => request<{ status: string }>("/api/radar/control/run", { method: "POST" }),
+  autoTalk: (text: string) =>
+    request<{ task: boolean; reply: string; reply_ta?: string }>("/api/automation/talk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }),
+  autoSpeak: async (text: string, lang: "ta" | "en"): Promise<Blob> => {
+    const res = await fetch("/api/automation/speak", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, lang }) });
+    if (!res.ok) throw new ApiError("Could not make the voice.", res.status);
+    return res.blob();
+  },
+  autoTranscribe: (audio: Blob) =>
+    request<{ text: string; language: string }>("/api/automation/transcribe", { method: "POST", headers: { "Content-Type": audio.type || "audio/webm" }, body: audio }),
+  autoJobs: () => request<{ jobs: AutoJob[] }>("/api/automation/jobs"),
+  autoJob: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}`),
+  autoCreate: (kind: string, text: string, project: string, meta?: Record<string, string>) =>
+    request<AutoJob>("/api/automation/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, text, project, meta }) }),
+  autoCancel: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  autoWorkers: () => request<{ workers: AutoWorker[]; enabled: boolean }>("/api/automation/status"),
+  autoSwitch: (enabled: boolean) => request<{ enabled: boolean }>("/api/automation/switch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) }),
+  autoMicro: (start?: number, end?: number) =>
+    request<{ summary: MicroSummary; jobs: AutoJob[] }>(`/api/automation/micro?${qs({ ...(start != null ? { start: String(start) } : {}), ...(end != null ? { end: String(end) } : {}), tzo: String(new Date().getTimezoneOffset()) })}`),
   excelLink: () => request<ExcelLink>("/api/meetings/excel"),
   setExcelLink: (url: string) =>
     request<ExcelLink>("/api/meetings/excel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) }),

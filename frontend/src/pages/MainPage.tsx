@@ -7,13 +7,15 @@ import { TrendsPage } from "./TrendsPage";
 import { RadarPage } from "./RadarPage";
 import { useAsync } from "../hooks/useAsync";
 import { MeetingsPage } from "./MeetingsPage";
+import { AutomationPage } from "./AutomationPage";
+import { MicroPage } from "./MicroPage";
 import { ClaudeDashboardPage } from "./ClaudeDashboardPage";
 
 export function MainPage({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [page, setPage] = useState<PageId>(() => (window.location.hash === "#/trends" ? "trends" : window.location.hash === "#/meetings" ? "meetings" : window.location.hash === "#/radar" ? "radar" : window.location.hash === "#/claude" ? "claude" : "assistant"));
+  const [page, setPage] = useState<PageId>(() => (window.location.hash === "#/trends" ? "trends" : window.location.hash === "#/meetings" ? "meetings" : window.location.hash === "#/radar" ? "radar" : window.location.hash === "#/automation" ? "automation" : window.location.hash === "#/micro" ? "micro" : window.location.hash === "#/claude" ? "claude" : "assistant"));
   const selectPage = (p: PageId) => {
     setPage(p);
-    window.history.replaceState(null, "", p === "trends" ? "#/trends" : p === "meetings" ? "#/meetings" : p === "radar" ? "#/radar" : p === "claude" ? "#/claude" : "#/");
+    window.history.replaceState(null, "", p === "trends" ? "#/trends" : p === "meetings" ? "#/meetings" : p === "radar" ? "#/radar" : p === "automation" ? "#/automation" : p === "micro" ? "#/micro" : p === "claude" ? "#/claude" : "#/");
   };
   // The Claude Monitor dashboard is for admins only (ADMIN_EMAILS on the server).
   const claudeStatus = useAsync(() => api.claudeStatus(), []);
@@ -53,6 +55,10 @@ export function MainPage({ user, onLogout }: { user: User; onLogout: () => void 
         <SideNav page={page} onSelect={selectPage} isAdmin={isAdmin} />
         {page === "claude" ? (!isAdmin ? <main className="flex-1" /> :
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><ClaudeDashboardPage /></main>
+        ) : page === "automation" ? (
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><AutomationPage /></main>
+        ) : page === "micro" ? (
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><MicroPage /></main>
         ) : page === "radar" ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><RadarPage /></main>
         ) : page === "trends" ? (

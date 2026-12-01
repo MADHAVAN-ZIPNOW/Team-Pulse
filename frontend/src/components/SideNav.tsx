@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-export type PageId = "assistant" | "trends" | "meetings" | "radar" | "claude";
+export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude";
 
 const ICON_PROPS = { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
 
@@ -16,6 +16,14 @@ const ITEMS: { id: PageId; label: string; hint: string; icon: ReactNode }[] = [
   {
     id: "radar", label: "Problem Radar", hint: "Today's real tech problems and fixes",
     icon: <svg {...ICON_PROPS}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4.5" /><path d="M12 12l6-6" /></svg>,
+  },
+  {
+    id: "automation", label: "Automation", hint: "Claude builds PBIs, repos and PRs for you",
+    icon: <svg {...ICON_PROPS}><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" /></svg>,
+  },
+  {
+    id: "micro", label: "Micro Management", hint: "What Claude did, when, and how long it took",
+    icon: <svg {...ICON_PROPS}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>,
   },
   {
     id: "claude", label: "Claude Monitor", hint: "Spend, usage, limits and alerts for Claude accounts",

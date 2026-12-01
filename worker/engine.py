@@ -1,0 +1,574 @@
+"""The coding engine: turns a job (PBI, "I need this feature", "create a repo") into pull requests, and follows them until they are merged.
+
+Rules it never breaks:
+- main and development are changed only by a pull request that someone else approved. Claude works on feature/ branches only.
+- every feature branch goes to development first; only after that is merged does Claude raise development -> main.
+- Ezhumalai and Dhamu are the reviewers on every pull request.
+- a pull request is kept small (about 400 changed lines at most): a bigger piece of work is split into stacked pull requests, one per sub-task group.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import brain
+import gitops
+from azdo import Azdo, AzdoError
+from preview import PreviewManager
+
+PR_LIMIT = int(os.getenv("WORKER_PR_LINES", "400"))
+ACTIVE = ["Active", "In Progress", "Doing"]
+CLOSED = ["Closed", "Done", "Resolved"]
+
+
+@dataclass
+class Config:
+    org: str = os.getenv("AZDO_ORG", "dteksoftware")
+    project: str = os.getenv("AZDO_PROJECT", "Lawyer AI")
+    home: Path = Path(os.getenv("WORKER_HOME") or (Path(__file__).resolve().parents[2] / "Generated"))
+    reviewers: list[str] = field(default_factory=lambda: [x.strip() for x in os.getenv("WORKER_REVIEWERS", "eazhumalai,dhamu").split(",") if x.strip()])
+    state_file: Path = Path(os.getenv("WORKER_STATE") or (Path(__file__).resolve().parent / "state.json"))
+
+
+class Reporter:
+    """What the engine tells Team Pulse (shown on Micro Management)."""
+
+    def __init__(self, event: Callable[..., None], finish: Callable[[bool, str], None]) -> None:
+        self.event, self.finish = event, finish
+
+
+class Stopped(Exception):
+    """The person pressed Stop."""
+
+
+class Engine:
+    def __init__(self, az: Azdo, cfg: Config, brain_ask: Callable[..., str] | None = None, brain_json: Callable[[str], dict] | None = None,
+                 stop_check: Callable[[], bool] | None = None, previewer: Any = None, queue_job: Callable[..., Any] | None = None) -> None:
+        self.az, self.cfg = az, cfg
+        self.stop_check = stop_check or (lambda: False)
+        self.queue_job = queue_job
+        self.previewer = previewer if previewer is not None else PreviewManager(cfg.home)
+        self.ask = brain_ask or (lambda *a, **k: brain.ask(*a, stop=self.stop_check, **k))  # Stop cuts a running Claude off at once
+        self.ask_json = brain_json or brain.ask_json
+        self._reviewers: list[str] | None = None
+        cfg.home.mkdir(parents=True, exist_ok=True)
+
+    # ---- state that survives a restart ----
+    def state(self) -> dict[str, Any]:
+        try:
+            return json.loads(self.cfg.state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def save(self, st: dict[str, Any]) -> None:
+        tmp = self.cfg.state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        tmp.replace(self.cfg.state_file)
+
+    def owned(self) -> list[str]:
+        """Projects Claude created itself: the only ones where Claude also picks up items from the board."""
+        return list(self.state().get("_owned", []))
+
+    def mark_owned(self, project: str) -> None:
+        st = self.state()
+        if project not in st.setdefault("_owned", []):
+            st["_owned"].append(project)
+            self.save(st)
+
+    def reviewer_ids(self) -> list[str]:
+        if self._reviewers is None:
+            ids = []
+            for name in self.cfg.reviewers:
+                p = self.az.find_person(name)
+                if p:
+                    ids.append(p["id"])
+            self._reviewers = ids
+        return self._reviewers
+
+    # ---- a job from start to its first pull request ----
+    def handle(self, job: dict[str, Any], rep: Reporter) -> None:
+        project = (job.get("project") or "").strip() or self.cfg.project
+        if job["kind"] == "auto":  # spoken or free text: Claude decides what was asked, and in which project
+            try:
+                known = self.az.projects()
+            except AzdoError:
+                known = []
+            try:
+                c = self.ask_json("A teammate said this (it may be English, Tamil or a mix):\n---\n" + job["text"][:2000] + "\n---\n"
+                                  'Decide what they want: "none" (it is only a greeting, a test of the microphone, a question or chat: NOT a request to build or change anything), "project" (a brand new Azure DevOps project: put its name in "new_project"), "repo" (a new repository in an existing project), '
+                                  '"pbi" (work on existing PBIs they name by number: put every number in "pbis"; if they say "all the tickets of this sprint" set "all_sprint" to true), '
+                                  'or "feature" (anything else they want built). '
+                                  f'If they name one of these existing projects (any spelling), put its exact name in "project", otherwise null: {", ".join(known) or "none"}. '
+                                  'JSON: {"kind": "none|project|repo|pbi|feature", "pbis": [], "all_sprint": false, "project": null, "new_project": null}')
+            except brain.BrainError:
+                c = {}
+            kind = c.get("kind") if c.get("kind") in ("none", "project", "repo", "pbi", "feature") else "feature"
+            if kind == "none":  # a greeting or a question is never turned into work
+                rep.finish(True, "That was not a work request, so nothing was created or changed.")
+                return
+            named = next((k for k in known if k.lower() == str(c.get("project") or "").lower()), "")
+            if named and not (job.get("project") or "").strip():
+                project = named
+            text = job["text"]
+            if kind == "project":
+                name = "".join(ch for ch in str(c.get("new_project") or "").strip() if ch.isalnum() or ch in " -_")[:60].strip()
+                if len(name) < 2:
+                    rep.finish(False, "I did not catch the name of the new project. Say it again, for example: create a new project called Shop App.")
+                    return
+                if name.lower() in (k.lower() for k in known):
+                    rep.finish(False, f"The project {name} already exists. Say 'in {name}' and what you need, so Claude works in it.")
+                    return
+                self.az.create_project(name)
+                self.mark_owned(name)  # from now on Claude also picks up the board items of this project by itself
+                project = name
+                rep.event("step", f"Created the Azure DevOps project {name}. Claude owns it: board items added there are picked up automatically.")
+                kind, text = "repo", f"Create the first repository of the new project {name} ({job['text']})"
+            ids = [int(x) for x in (c.get("pbis") or []) if str(x).isdigit()][:15]
+            if kind == "pbi" and c.get("all_sprint"):
+                ids = [i["id"] for i in self.az.current_sprint_items(project)][:15]
+            if kind == "pbi" and ids:
+                text = f"{ids[0]} {job['text']}"
+                for extra in ids[1:]:  # several tickets in one sentence: each becomes its own job (own branch and pull request), done one after another
+                    if self.queue_job:
+                        self.queue_job("pbi", f"{extra} {job['text']}", project, job["by"], {"pbi": str(extra), "key": f"{project}:{extra}:voice-{job['id']}"})
+                if len(ids) > 1:
+                    rep.event("step", f"{len(ids)} tickets named: {', '.join('#' + str(i) for i in ids)}. Each gets its own branch and pull request, one after another.")
+            elif kind == "pbi":
+                kind = "feature"
+            job = {**job, "kind": kind, "text": text}
+            rep.event("step", f"Understood as: {kind} in project {project}" + (" (you named it)" if named else "" if project in self.owned() else " (default project)"))
+        rep.event("prompt", f"{job['kind']} in {project}: {job['text']}")
+        t0 = time.time()
+        try:
+            repo, pbi, tasks, goal = self.resolve(job, project, rep)
+            self.ensure_branches(project, repo, rep)
+            self.build(job, project, repo, pbi, tasks, goal, rep)
+            rep.event("note", f"First pull request ready in {round(time.time() - t0)}s. Waiting for the reviewers.")
+        except (Stopped, brain.StoppedByUser):
+            self._discard_unfinished()
+            rep.finish(False, "Stopped by you. Claude was cut off at once. Sub-tasks already committed stay on the local feature branch; the half-done one was discarded. Nothing was pushed.")
+        except (AzdoError, gitops.GitError, brain.BrainError) as exc:
+            rep.finish(False, str(exc))
+        except Exception as exc:  # noqa: BLE001 - a job must never kill the worker
+            rep.finish(False, f"Unexpected problem: {type(exc).__name__}: {str(exc)[:300]}")
+
+    # ---- 1. what to build, and where ----
+    def resolve(self, job: dict[str, Any], project: str, rep: Reporter) -> tuple[dict[str, Any], int, list[dict[str, Any]], str]:
+        repos = self.az.repos(project)
+        names = [r["name"] for r in repos]
+        meta = job.get("meta") or {}
+        pbi_id = None
+        if job["kind"] == "pbi":
+            digits = (meta.get("pbi", "").split(":")[-1] or "".join(c for c in job["text"].split()[0] if c.isdigit())) if job["text"] else ""
+            pbi_id = int(digits) if digits.isdigit() else None
+        if pbi_id:
+            item = self.az.item(pbi_id)
+            title = item["fields"]["System.Title"]
+            goal = f"{title}\n{item['fields'].get('System.Description', '')}"
+            rep.event("step", f"Found PBI #{pbi_id}: {title}")
+            only = {int(x) for x in str(meta.get("tasks", "")).split(",") if x.strip().isdigit()}
+            kids = [{"id": k["id"], "title": k["fields"]["System.Title"], "description": k["fields"].get("System.Description", "")} for k in self.az.children(pbi_id)
+                    if k["fields"].get("System.State") not in ("Done", "Closed", "Removed") and (not only or k["id"] in only)]
+            repo = self.pick_repo(goal, repos, rep, project)
+            if not kids:
+                rep.event("step", "The PBI has no sub-tasks, so Claude is planning them.")
+                plan = self.plan(goal, names, rep)
+                kids = self.make_tasks(project, pbi_id, plan["tasks"], rep)
+            return repo, pbi_id, kids, goal
+        # a new feature or a new repo: Claude plans it, then the PBI and sub-tasks are made
+        want = job["text"]
+        if job["kind"] == "repo":
+            want = "Create a new repository and set up its first working version. " + want
+        plan = self.plan(want, names, rep, new_repo_allowed=True, force_new=job["kind"] == "repo")
+        repo = self.repo_for(plan, repos, project, rep)
+        existing = None if job["kind"] == "repo" else self.match_pbi(project, f"{plan['pbi']['title']}. {job['text']}")
+        if existing:  # the PBI is already on the board: use it and its open sub-tasks, create only what is missing
+            item = self.az.item(existing)
+            kids = [{"id": k["id"], "title": k["fields"]["System.Title"], "description": k["fields"].get("System.Description", "")} for k in self.az.children(existing)
+                    if k["fields"].get("System.State") not in ("Done", "Closed", "Removed")]
+            rep.event("step", f"PBI #{existing} already exists: {item['fields']['System.Title']}. " + (f"Using its {len(kids)} open sub-tasks." if kids else "It has no open sub-tasks, so Claude is adding them."))
+            if not kids:
+                kids = self.make_tasks(project, existing, plan["tasks"], rep)
+            return repo, existing, kids, f"{item['fields']['System.Title']}\n{item['fields'].get('System.Description', '')}"
+        pbi = self.new_pbi(project, plan["pbi"], rep)
+        kids = self.make_tasks(project, pbi, plan["tasks"], rep)
+        return repo, pbi, kids, f"{plan['pbi']['title']}\n{plan['pbi'].get('description', '')}"
+
+    def match_pbi(self, project: str, want: str) -> int | None:
+        """Is this request already a PBI on the board? Claude compares it with the open PBIs; only a clear match counts."""
+        try:
+            items = self.az.open_pbis(project)
+        except AzdoError:
+            return None
+        if not items:
+            return None
+        listing = "\n".join(f"{i['id']}: {i['title']}" for i in items)
+        ans = self.ask_json(f"Request: {want[:600]}\nOpen PBIs:\n{listing[:5000]}\nIs the request clearly the SAME work as one of these PBIs? "
+                            'JSON: {"pbi": <id or null>}. Say null unless it is clearly the same work.')
+        pid = ans.get("pbi")
+        return int(pid) if str(pid).isdigit() and any(i["id"] == int(pid) for i in items) else None
+
+    def plan(self, want: str, repo_names: list[str], rep: Reporter, new_repo_allowed: bool = False, force_new: bool = False) -> dict[str, Any]:
+        prompt = (
+            "You plan software work for a team using Azure DevOps. The request:\n---\n" + want[:3000] + "\n---\n"
+            f"Existing repositories: {', '.join(repo_names) or 'none'}.\n"
+            + ("Choose a short good repo name for it: set \"new_repo\" to it and leave \"repo\" empty.\n" if force_new else
+               "Pick the existing repo this work belongs in (\"repo\"), or set \"new_repo\" to a new short name if none fits.\n" if new_repo_allowed else
+               "Pick the existing repo this work belongs in (\"repo\").\n")
+            + 'JSON shape: {"repo": "", "new_repo": "", "pbi": {"title": "", "description": "", "acceptance": ""}, "tasks": [{"title": "", "description": ""}]}\n'
+            "Write the PBI and sub-task titles in clear English even if the request is in another language. Make 2 to 6 sub-tasks. Each sub-task must be small (about 100 to 250 changed lines) and testable, in the order they should be built."
+        )
+        rep.event("prompt", prompt)
+        plan = self.ask_json(prompt)
+        if not plan.get("tasks") or not (plan.get("pbi") or {}).get("title"):
+            raise brain.BrainError("Claude could not plan this. Say a bit more about what you need.")
+        rep.event("step", f"Plan: {plan['pbi']['title']} ({len(plan['tasks'])} sub-tasks)")
+        return plan
+
+    def pick_repo(self, goal: str, repos: list[dict[str, Any]], rep: Reporter, project: str) -> dict[str, Any]:
+        if len(repos) == 1:
+            return repos[0]
+        for r in repos:
+            if r["name"].lower() == project.lower():
+                return r
+        names = [r["name"] for r in repos]
+        pick = self.ask_json(f"Which repository fits this work? Work:\n{goal[:1500]}\nRepositories: {', '.join(names)}\nJSON: {{\"repo\": \"<one of the names>\"}}").get("repo", "")
+        for r in repos:
+            if r["name"].lower() == str(pick).lower():
+                return r
+        raise brain.BrainError("Could not tell which repository this work belongs in. Say the repo name in the request.")
+
+    def repo_for(self, plan: dict[str, Any], repos: list[dict[str, Any]], project: str, rep: Reporter) -> dict[str, Any]:
+        for r in repos:
+            if r["name"].lower() == str(plan.get("repo", "")).lower():
+                return r
+        name = gitops.slug(plan.get("new_repo") or plan["pbi"]["title"], 50)
+        for r in repos:
+            if r["name"].lower() == name:
+                return r
+        rep.event("step", f"Creating repository {name} in {project}")
+        return self.az.create_repo(project, name)
+
+    # ---- work items ----
+    def new_pbi(self, project: str, pbi: dict[str, Any], rep: Reporter) -> int:
+        types = self.az.work_item_types(project)
+        wtype = next((t for t in ("Product Backlog Item", "User Story", "Issue") if t in types), types[0])
+        desc = f"<p>{pbi.get('description', '')}</p><p><b>Acceptance:</b> {pbi.get('acceptance', '')}</p><p><i>Created by Claude (DTEK Automation).</i></p>"
+        item = self.az.create_item(project, wtype, pbi["title"], desc, iteration=self.az.current_iteration(project), tags="claude-auto")
+        rep.event("step", f"Created {wtype} #{item['id']}: {pbi['title']}", pbi=str(item["id"]))
+        return item["id"]
+
+    def make_tasks(self, project: str, pbi: int, tasks: list[dict[str, Any]], rep: Reporter) -> list[dict[str, Any]]:
+        out = []
+        it = self.az.current_iteration(project)
+        for t in tasks[:8]:
+            w = self.az.create_item(project, "Task", t["title"], f"<p>{t.get('description', '')}</p>", parent=pbi, iteration=it, tags="claude-auto")
+            out.append({"id": w["id"], "title": t["title"], "description": t.get("description", "")})
+        rep.event("step", f"Created {len(out)} sub-tasks under PBI #{pbi}")
+        return out
+
+    # ---- 2. branches: main + development, and policies so nobody pushes to them directly ----
+    def ensure_branches(self, project: str, repo: dict[str, Any], rep: Reporter) -> None:
+        rid = repo["id"]
+        heads = self.az.branches(rid, project)
+        if not heads:
+            self.first_commit(project, repo, rep)
+            heads = self.az.branches(rid, project)
+        default = str(repo.get("defaultBranch") or "refs/heads/main").removeprefix("refs/heads/")
+        if default not in heads:
+            default = "main" if "main" in heads else "master" if "master" in heads else next(iter(heads))
+        if "development" not in heads:
+            self.az.create_branch(rid, project, "development", heads[default])
+            rep.event("step", f"Created branch development from {default}")
+            for b in (default, "development"):
+                ok = self.az.require_review(rid, project, b)
+                rep.event("step", f"{'Protected' if ok else 'Could not protect (needs permission)'} branch {b}: changes only by approved pull request")
+
+    def first_commit(self, project: str, repo: dict[str, Any], rep: Reporter) -> None:
+        """An empty repository gets a README so that main exists."""
+        work = self.cfg.home / gitops.slug(project) / ("_init_" + gitops.slug(repo["name"]))
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        env = self.az.git_env()
+        gitops.run(["init", "-q", "-b", "main"], work)
+        (work / "README.md").write_text(f"# {repo['name']}\n\nCreated by Claude (DTEK Automation).\n", encoding="utf-8")
+        gitops.run(["add", "-A"], work)
+        gitops.run(["-c", "user.name=Claude (DTEK Automation)", "-c", "user.email=noreply@anthropic.com", "commit", "-q", "-m", "Initial commit"], work)
+        gitops.run(["remote", "add", "origin", repo["remoteUrl"]], work)
+        gitops.run(["push", "-u", "origin", "main"], work, env)
+        shutil.rmtree(work, ignore_errors=True)
+        rep.event("step", "Created branch main with a README")
+
+    # ---- 3. code it ----
+    def checkout(self, project: str, repo: dict[str, Any], rep: Reporter) -> Path:
+        d = self.cfg.home / gitops.slug(project) / repo["name"]
+        env = self.az.git_env()
+        if not (d / ".git").is_dir():
+            d.parent.mkdir(parents=True, exist_ok=True)
+            gitops.run(["clone", "-q", repo["remoteUrl"], str(d)], d.parent, env)
+            rep.event("step", f"Project folder: {d}")
+        else:
+            if gitops.run(["status", "--porcelain"], d):
+                raise gitops.GitError(f"The folder {d} has changes nobody committed. Commit or discard them, then ask again.")
+            gitops.run(["fetch", "-q", "origin"], d, env)
+        return d
+
+    def build(self, job: dict[str, Any], project: str, repo: dict[str, Any], pbi: int, tasks: list[dict[str, Any]], goal: str, rep: Reporter) -> None:
+        d = self.checkout(project, repo, rep)
+        self._workdir = d  # remembered so that Stop can clean up a task that was cut off half way
+        env = self.az.git_env()
+        only_some = bool((job.get("meta") or {}).get("tasks"))  # the person added just some sub-tasks to an older PBI
+        part, branch, parent = 1, "", "development"
+        prs: list[dict[str, Any]] = []
+        done_tasks: list[dict[str, Any]] = []
+        group: list[dict[str, Any]] = []
+
+        def open_branch(stack_on: str) -> str:
+            name = f"feature/{pbi}-" + (f"t{tasks[0]['id']}-" if only_some else "") + gitops.slug(goal.splitlines()[0], 30) + (f"-part{part}" if part > 1 else "")
+            exists = gitops.run(["rev-parse", "--verify", "-q", f"origin/{name}"], d, check=False)
+            gitops.run(["checkout", "-q", "-B", name, f"origin/{name if exists else stack_on}"], d)  # a branch already on the server is continued, never replaced
+            gitops.guard(d)
+            rep.event("step", f"Working on branch {name} (from {stack_on})", branch=name)
+            return name
+
+        def raise_pr(final: bool) -> None:
+            nonlocal part, parent, branch, group
+            gitops.push(d, env)
+            lines = gitops.changed_lines(d, parent)
+            old = self.az.find_pr(repo["id"], project, branch, parent)  # a pull request that is already open for this branch is reused
+            pr = old or self.az.create_pr(repo["id"], project, branch, parent, f"#{pbi} {goal.splitlines()[0][:100]}" + (f" (part {part})" if part > 1 or not final else ""),
+                                   self.describe(d, parent, goal, group, lines, pbi, part, prs), self.reviewer_ids(), [pbi])
+            url = self.az.pr_url(project, repo["name"], pr["pullRequestId"])
+            prs.append({"id": pr["pullRequestId"], "source": branch, "target": parent, "created": time.time(), "stage": "dev", "lines": lines, "url": url, "threads": []})
+            rep.event("pr", f"Pull request !{pr['pullRequestId']} into {parent} ({lines} changed lines). Reviewers: {', '.join(self.cfg.reviewers)}", url=url, branch=branch, lines=str(lines))
+            group = []
+
+        branch = open_branch(parent)
+        for i, t in enumerate(tasks):
+            if self.stop_check():
+                raise Stopped()
+            t0 = time.time()
+            self.az.set_state(t["id"], ACTIVE)
+            rep.event("step", f"Sub-task #{t['id']} started: {t['title']}")
+            prompt = (
+                f"You are working in this repository on branch {branch}. Product backlog item: {goal[:1200]}\n"
+                f"Do this sub-task now: {t['title']}\n{t.get('description', '')[:1500]}\n"
+                "Rules: change only what this sub-task needs, keep it to about 250 changed lines, follow the style already in the repo, add or update tests for behaviour you change. "
+                "Do not commit, push or change branches (that is done for you). When finished, reply with two lines: what you changed, and how you checked it."
+            )
+            rep.event("prompt", prompt)
+            self.ask(prompt, cwd=str(d), code=True)
+            ok, out = self.tests(d)
+            rep.event("step" if ok else "error", f"Tests: {out}")
+            if not ok:
+                rep.event("step", "Asking Claude to fix the failing tests once")
+                self.ask(f"The tests failed with:\n{out[-1500:]}\nFix the code (or the test if it is wrong). Do not commit.", cwd=str(d), code=True)
+                ok, out = self.tests(d)
+                rep.event("step" if ok else "error", f"Tests after the fix: {out}")
+            sha = gitops.commit_all(d, f"#{t['id']} {t['title']}")
+            if sha:
+                rep.event("commit", f"{sha} {t['title']} (took {round(time.time() - t0)}s)", sha=sha, task=str(t["id"]))
+            else:
+                rep.event("note", f"Sub-task #{t['id']} changed nothing.")
+            group.append(t)
+            done_tasks.append(t)
+            last = i == len(tasks) - 1
+            size = gitops.changed_lines(d, parent)
+            if not last and size >= PR_LIMIT:  # keep each pull request small: raise this one, then stack the next part on it
+                raise_pr(False)
+                part += 1
+                parent = branch
+                branch = open_branch(parent)
+        if not gitops.run(["log", "--oneline", f"origin/{parent}..HEAD"], d):
+            raise gitops.GitError("Claude changed nothing, so there is nothing to review.")
+        raise_pr(True)
+        self.preview(job, project, repo, branch, d, rep)
+        st = self.state()  # re-read: the watcher keeps its memory in the same file
+        st[job["id"]] = {"project": project, "repo_id": repo["id"], "repo": repo["name"], "pbi": pbi, "tasks": [t["id"] for t in done_tasks], "prs": prs, "released": False, "goal": goal[:300]}
+        self.save(st)
+
+    def _discard_unfinished(self, folder: Path | None = None) -> None:
+        """After Stop cut Claude off in the middle of a sub-task: undo a half-done merge and throw away uncommitted edits, so the folder is clean for the next job.
+        Only the project folder Claude works in is touched, and committed work is kept."""
+        d = folder or getattr(self, "_workdir", None)
+        if not d or not (Path(d) / ".git").is_dir():
+            return
+        gitops.abort_merge(d)
+        gitops.run(["reset", "--hard"], d, check=False)
+        gitops.run(["clean", "-fd"], d, check=False)
+
+    def preview(self, job: dict[str, Any], project: str, repo: dict[str, Any], branch: str, d: Path, rep: Reporter) -> None:
+        """Runs the finished work on this PC and reports its localhost link (the server shows it on Micro Management and e-mails it)."""
+        try:
+            url = self.previewer.start(job["id"], project, repo["name"], branch, d, lambda m: rep.event("step", m))
+        except Exception as exc:  # noqa: BLE001 - a preview problem must never undo finished work
+            rep.event("note", f"Could not run it on localhost: {str(exc)[:300]}")
+            return
+        if url:
+            rep.event("preview", f"Running on {url} (open it on this PC)", url=url, branch=branch, repo=repo["name"], project=project)
+
+    def describe(self, d: Path, parent: str, goal: str, tasks: list[dict[str, Any]], lines: int, pbi: int, part: int, prs: list[dict[str, Any]]) -> str:
+        stat = gitops.run(["diff", "--stat", f"origin/{parent}...HEAD"], d, check=False)[-1200:]
+        what = ""
+        try:
+            what = self.ask(f"Write 3 short lines for a pull request: what changed and why. Goal: {goal[:600]}\nDiff summary:\n{stat}\nPlain text only.")[:700]
+        except brain.BrainError:
+            what = goal.splitlines()[0]
+        stacked = f"\n\n**Stacked on** !{prs[-1]['id']} (review that one first)." if prs else ""
+        return (f"## What and why\n{what}\n\n## Changes\n" + "\n".join(f"- #{t['id']} {t['title']}" for t in tasks) + f"\n\n## Testing\nTests were run before this pull request was raised.\n\n"
+                f"## Ticket\nPBI #{pbi}\n\n## Size\n{lines} changed lines (limit {PR_LIMIT}). Part {part}.{stacked}\n\n*Raised by Claude (DTEK Automation). One logical change per pull request.*")
+
+    def tests(self, d: Path) -> tuple[bool, str]:
+        if (d / "package.json").is_file() and '"test"' in (d / "package.json").read_text(encoding="utf-8", errors="ignore"):
+            cmd = [shutil.which("npm") or "npm", "test", "--silent"]
+        elif (d / "tests").is_dir() or (d / "pytest.ini").is_file():
+            cmd = [sys.executable, "-m", "pytest", "-q", "-x"]
+        else:
+            return True, "no tests found in this project"
+        try:
+            r = subprocess.run(cmd, cwd=str(d), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return False, f"could not run the tests ({type(exc).__name__})"
+        tail = ((r.stdout or "") + (r.stderr or "")).strip()[-600:]
+        return r.returncode == 0, ("passed. " if r.returncode == 0 else "failed. ") + tail.splitlines()[-1] if tail else ("passed" if r.returncode == 0 else "failed")
+
+    # ---- 4. follow the pull requests until they are merged ----
+    def follow(self, report_for: Callable[[str], Reporter]) -> None:
+        st = self.state()
+        changed = False
+        for jid, rec in list(st.items()):
+            if jid.startswith("_") or rec.get("finished"):
+                continue
+            rep = report_for(jid)
+            try:
+                if self._follow_one(jid, rec, rep):
+                    changed = True
+            except brain.StoppedByUser:
+                self._discard_unfinished(self.cfg.home / gitops.slug(rec["project"]) / rec["repo"])
+                rep.event("note", "Stopped by you while answering a pull request. It will continue after Start.")
+            except (AzdoError, gitops.GitError, brain.BrainError) as exc:
+                rep.event("error", f"While following the pull requests: {exc}")
+        if changed:
+            self.save(st)
+
+    def _follow_one(self, jid: str, rec: dict[str, Any], rep: Reporter) -> bool:
+        project, rid = rec["project"], rec["repo_id"]
+        changed = False
+        for pr in rec["prs"]:
+            if pr.get("closed"):
+                continue
+            info = self.az.pr(rid, project, pr["id"])
+            if info["status"] in ("completed", "abandoned"):
+                pr["result"] = info["status"]
+            if info["status"] == "completed":
+                pr["closed"] = True
+                changed = True
+                rep.event("review", f"Pull request !{pr['id']} approved and merged into {pr['target']}", waited=str(round(time.time() - pr["created"])), url=pr["url"])
+            elif info["status"] == "abandoned":
+                pr["closed"] = True
+                changed = True
+                rep.event("review", f"Pull request !{pr['id']} was abandoned", url=pr["url"])
+            else:
+                if info.get("mergeStatus") == "conflicts":
+                    changed = self.fix_conflicts(rec, pr, rep) or changed
+                else:
+                    changed = self.answer_comments(rec, pr, rep) or changed
+        if all(p.get("closed") for p in rec["prs"]) and not rec["released"]:
+            if all(self.az.pr(rid, project, p["id"])["status"] == "completed" for p in rec["prs"] if p["stage"] == "dev"):
+                heads = self.az.branches(rid, project)
+                default = "main" if "main" in heads else "master" if "master" in heads else None
+                if default and "development" in heads:
+                    pr = self.az.create_pr(rid, project, "development", default, f"Release: #{rec['pbi']} {rec['goal'].splitlines()[0][:90]}",
+                                           f"## Release\nPromotes development to {default}.\n\nIncludes PBI #{rec['pbi']}. All feature pull requests were approved and merged into development first.\n\n*Raised by Claude (DTEK Automation).*",
+                                           self.reviewer_ids(), [rec["pbi"]])
+                    url = self.az.pr_url(project, rec["repo"], pr["pullRequestId"])
+                    rec["prs"].append({"id": pr["pullRequestId"], "source": "development", "target": default, "created": time.time(), "stage": "release", "lines": 0, "url": url, "threads": []})
+                    rep.event("pr", f"Release pull request !{pr['pullRequestId']} development into {default}. Reviewers: {', '.join(self.cfg.reviewers)}", url=url)
+                    rec["released"] = True
+                    changed = True
+            else:
+                rec["finished"] = True
+                rep.finish(False, "A pull request was abandoned, so the work was not merged.")
+                changed = True
+        elif rec["released"] and all(p.get("closed") for p in rec["prs"]):
+            rec["finished"] = True
+            if any(p["stage"] == "release" and p.get("result") != "completed" for p in rec["prs"]):
+                rep.finish(False, "The release pull request was abandoned, so nothing reached main.")
+                return True
+            for t in rec["tasks"]:
+                self.az.set_state(t, CLOSED)
+            self.az.set_state(rec["pbi"], CLOSED)
+            rep.finish(True, "Merged into main. Sub-tasks and PBI are closed.")
+            changed = True
+        return changed
+
+    def fix_conflicts(self, rec: dict[str, Any], pr: dict[str, Any], rep: Reporter) -> bool:
+        """The target branch moved and this pull request now conflicts. Claude merges the target into the feature branch, resolves every conflict,
+        runs the tests and pushes the merge (never a force push), so the pull request is mergeable again without a person."""
+        tries = pr.get("conflict_tries", 0)
+        if tries >= 3 or self.stop_check():
+            return False
+        pr["conflict_tries"] = tries + 1
+        d = self.cfg.home / gitops.slug(rec["project"]) / rec["repo"]
+        if gitops.run(["status", "--porcelain"], d):
+            return False
+        env = self.az.git_env()
+        gitops.run(["fetch", "-q", "origin"], d, env)
+        gitops.run(["checkout", "-q", pr["source"]], d)
+        gitops.guard(d)
+        gitops.run(["reset", "-q", "--hard", f"origin/{pr['source']}"], d)
+        rep.event("step", f"Pull request !{pr['id']} has merge conflicts with {pr['target']}. Claude is resolving them (try {tries + 1} of 3).", url=pr["url"])
+        files = gitops.merge_in(d, pr["target"])
+        if files:
+            rep.event("step", f"Conflicts in: {', '.join(files[:8])}")
+            self.ask("Git stopped a merge of the target branch into this feature branch because of conflicts in these files:\n" + "\n".join(files) +
+                     "\nOpen each one and resolve every conflict (the parts between <<<<<<<, ======= and >>>>>>>), keeping what BOTH sides intended. Remove all markers. "
+                     "Do not commit and do not run git.", cwd=str(d), code=True)
+            left = gitops.markers_left(d, files)
+            if left:
+                gitops.abort_merge(d)
+                rep.event("error", f"Could not resolve the conflicts in {', '.join(left)}. The merge was undone; Claude will try again.")
+                return True
+            ok, out = self.tests(d)
+            rep.event("step" if ok else "error", f"Tests after resolving the conflicts: {out}")
+            if not ok:
+                self.ask(f"The tests failed after resolving merge conflicts:\n{out[-1500:]}\nFix the code. Do not commit.", cwd=str(d), code=True)
+        sha = gitops.commit_all(d, f"Merge {pr['target']} into {pr['source']} and resolve conflicts") or gitops.run(["rev-parse", "--short", "HEAD"], d)
+        gitops.push(d, env)
+        rep.event("commit", f"{sha} merged {pr['target']} into the branch; conflicts resolved", sha=sha, url=pr["url"])
+        return True
+
+    def answer_comments(self, rec: dict[str, Any], pr: dict[str, Any], rep: Reporter) -> bool:
+        """Review comments get an answer the same day: Claude changes the code on the feature branch and replies."""
+        if pr["stage"] != "dev":
+            return False
+        new = [c for c in self.az.pr_threads_open(rec["repo_id"], rec["project"], pr["id"]) if c.split("|")[0] not in pr["threads"]]
+        if not new:
+            return False
+        d = self.cfg.home / gitops.slug(rec["project"]) / rec["repo"]
+        if gitops.run(["status", "--porcelain"], d):
+            return False
+        env = self.az.git_env()
+        gitops.run(["fetch", "-q", "origin"], d, env)
+        gitops.run(["checkout", "-q", pr["source"]], d)
+        gitops.guard(d)
+        gitops.run(["reset", "-q", "--hard", f"origin/{pr['source']}"], d)
+        notes = "\n".join(c.split("|", 1)[1] for c in new)
+        rep.event("review", f"Reviewer comments on !{pr['id']}: {notes[:600]}", url=pr["url"])
+        self.ask(f"A reviewer left these comments on this branch:\n{notes}\nChange the code to address them. Do not commit.", cwd=str(d), code=True)
+        sha = gitops.commit_all(d, "Address review comments")
+        if sha:
+            gitops.push(d, env)
+            rep.event("commit", f"{sha} Address review comments", sha=sha)
+        for c in new:
+            tid = c.split("|")[0]
+            self.az.reply(rec["repo_id"], rec["project"], pr["id"], int(tid), f"Updated{' in ' + sha if sha else ''}. Please take another look.")
+            pr["threads"].append(tid)
+        return True

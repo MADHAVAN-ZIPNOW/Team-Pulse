@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -61,11 +62,13 @@ class PgStore:
 
     kind = "database"
 
-    def __init__(self, url: str) -> None:
-        self.url = url
+    def __init__(self, url: str, table: str = "radar_blobs") -> None:
+        if not re.fullmatch(r"[a-z_][a-z0-9_]{0,40}", table):
+            raise ValueError("bad table name")
+        self.url, self.table = url, table
         self._lock = threading.Lock()
         self._conn: Any = None
-        self._run(lambda c: c.execute("CREATE TABLE IF NOT EXISTS radar_blobs (key text PRIMARY KEY, data text NOT NULL, updated double precision NOT NULL)"))
+        self._run(lambda c: c.execute(f"CREATE TABLE IF NOT EXISTS {table} (key text PRIMARY KEY, data text NOT NULL, updated double precision NOT NULL)"))
 
     def _run(self, fn: Any) -> Any:
         import psycopg
@@ -87,7 +90,7 @@ class PgStore:
                         raise
 
     def get(self, key: str) -> dict[str, Any] | None:
-        row = self._run(lambda c: c.execute("SELECT data FROM radar_blobs WHERE key = %s", (key,)).fetchone())
+        row = self._run(lambda c: c.execute(f"SELECT data FROM {self.table} WHERE key = %s", (key,)).fetchone())
         try:
             return json.loads(row[0]) if row else None
         except ValueError:
@@ -96,22 +99,22 @@ class PgStore:
     def put(self, key: str, data: dict[str, Any]) -> None:
         text = json.dumps(data, ensure_ascii=False)
         self._run(lambda c: c.execute(
-            "INSERT INTO radar_blobs (key, data, updated) VALUES (%s, %s, %s) ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated = EXCLUDED.updated",
+            f"INSERT INTO {self.table} (key, data, updated) VALUES (%s, %s, %s) ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated = EXCLUDED.updated",
             (key, text, time.time())))
 
     def delete(self, key: str) -> None:
-        self._run(lambda c: c.execute("DELETE FROM radar_blobs WHERE key = %s", (key,)))
+        self._run(lambda c: c.execute(f"DELETE FROM {self.table} WHERE key = %s", (key,)))
 
     def keys(self) -> list[str]:
-        return self._run(lambda c: [r[0] for r in c.execute("SELECT key FROM radar_blobs").fetchall()])
+        return self._run(lambda c: [r[0] for r in c.execute(f"SELECT key FROM {self.table}").fetchall()])
 
 
-def make_store(directory: str | Path, database_url: str | None = None) -> FileStore | PgStore:
+def make_store(directory: str | Path, database_url: str | None = None, table: str = "radar_blobs") -> FileStore | PgStore:
     """The database when DATABASE_URL is set and reachable, otherwise files in `directory`."""
     url = (os.getenv("DATABASE_URL", "") if database_url is None else database_url).strip()
     if url.startswith(("postgres://", "postgresql://")):
         try:
-            return PgStore(url)
+            return PgStore(url, table)
         except Exception as exc:  # noqa: BLE001 - never stop the whole app because the database is asleep
             logger.error("Cannot use the database for the radar (%s). Using files: they are lost when this server has no disk.", type(exc).__name__)
     return FileStore(directory)

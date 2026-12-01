@@ -20,7 +20,7 @@ from .auth.microsoft_auth import MicrosoftAuth
 from .azure_devops.client import AzureDevOpsError
 from .claude.claude_code_service import ClaudeCodeService
 from .config import Settings, get_settings
-from .routes import auth_routes, az_routes, azure_routes, chat_routes, claude_routes, meeting_routes, radar_routes, trends_routes
+from .routes import auth_routes, az_routes, azure_routes, chat_routes, automation_routes, claude_routes, meeting_routes, radar_routes, trends_routes
 from .services.claude_switcher import AccountSwitcher
 from .services.claude_usage import ClaudeUsage, LimitsCache
 from .services.rate_limit import RateLimiter
@@ -33,6 +33,7 @@ from .services.radar_mail import Mailer
 from .services.radar_control import RadarControl
 from .services.radar_service import DEFAULT_DOMAINS, RadarService
 from .services.radar_store import make_store
+from .services.automation_store import AutomationStore
 from .services.trends_service import TrendsService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -116,6 +117,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.meeting_agent_enabled and settings.whisper_model and speech_local.available():
         whisper_task = asyncio.create_task(speech_local.warm(settings.whisper_model))
     app.state.radar = None
+    from .services import voice_stt
+
+    app.state.voice_warm = asyncio.create_task(asyncio.to_thread(voice_stt.warm)) if voice_stt.available() else None   # the speech models load in the background, so the first spoken sentence is fast
+    app.state.automation = AutomationStore(make_store(settings.radar_dir + "_automation" if settings.radar_dir else "data/automation", settings.database_url, "automation_blobs"))
     radar_task: asyncio.Task[None] | None = None
     if settings.radar_enabled:  # one research run a day; reports are small public-news JSON files
         mailer = None
@@ -209,6 +214,7 @@ def create_app() -> FastAPI:
     app.include_router(az_routes.router)
     app.include_router(trends_routes.router)
     app.include_router(radar_routes.router)
+    app.include_router(automation_routes.router)
     app.include_router(meeting_routes.router)
     _mount_frontend(app)
     return app

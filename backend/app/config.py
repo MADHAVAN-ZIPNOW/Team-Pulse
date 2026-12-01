@@ -63,6 +63,7 @@ class Settings:
     claude_switch_percent: int = 90  # CLAUDE_SWITCH_PERCENT: move to the next account when the 5-hour or weekly limit reaches this
     default_claude_account: str = ""  # DEFAULT_CLAUDE_ACCOUNT: which pool account is active after a restart
     radar_dir: str = ""
+    worker_token: str = ""  # shared secret of the PC worker that does the Automation jobs ("" = Automation worker off)
     mail_client_id: str = ""  # optional: a SEPARATE Entra app that has the Mail.Send permission (sign-in keeps using AZURE_CLIENT_ID)
     mail_client_secret: str = ""
     database_url: str = ""  # a free Postgres (Neon): the radar keeps its reports and settings there, so a restart never loses them
@@ -226,6 +227,7 @@ def get_settings() -> Settings:
         mail_client_id=os.getenv("RADAR_MAIL_CLIENT_ID", "").strip(),
         mail_client_secret=os.getenv("RADAR_MAIL_CLIENT_SECRET", "").strip(),
         database_url=os.getenv("DATABASE_URL", "").strip(),
+        worker_token=os.getenv("WORKER_TOKEN", "").strip(),
         radar_dir=_usable(_dir("RADAR_DIR", str(PROJECT_ROOT / "data" / "radar")), "radar"),
         radar_watchlist=os.getenv("RADAR_WATCHLIST", "").strip() or Settings.radar_watchlist,
         radar_domains=os.getenv("RADAR_DOMAINS", "").strip(),

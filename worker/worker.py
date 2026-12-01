@@ -1,0 +1,84 @@
+"""Team Pulse Automation worker. It runs by itself on a team PC (see install_worker.ps1) and needs nobody to start or press anything.
+
+Every ~15 seconds it:
+  1. tells Team Pulse it is online,
+  2. picks up the jobs that its own person asked for on the Automation page and builds them,
+  3. watches the current sprint of the watched projects: a new PBI that has sub-tasks becomes a job,
+  4. follows its pull requests: answers review comments, and when feature -> development is merged it raises development -> main.
+
+Settings come from worker/.env (never committed): TEAMPULSE_URL, WORKER_TOKEN, optional AZDO_ORG, AZDO_PROJECT, WATCH_PROJECTS, WORKER_REVIEWERS.
+The token is never printed. Sign in once with `az login`; everything Claude does in Azure DevOps is done with that person's own access.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import time
+import urllib.error
+from pathlib import Path
+
+
+def load_env() -> None:
+    f = Path(__file__).resolve().parent / ".env"
+    if f.is_file():
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+load_env()
+
+import server  # noqa: E402  (needs the environment above)
+from azdo import Azdo, AzdoError  # noqa: E402
+from engine import Config, Engine  # noqa: E402
+from watcher import VOICE_ONLY, watch  # noqa: E402
+
+NAME = os.getenv("WORKER_NAME", socket.gethostname())[:60]
+EVERY = int(os.getenv("WORKER_POLL_SECONDS", "15"))
+WATCH_EVERY = int(os.getenv("WORKER_WATCH_SECONDS", "30"))
+
+
+def main() -> int:
+    if not server.TOKEN:
+        print("WORKER_TOKEN is not set (worker/.env).", file=sys.stderr)
+        return 2
+    cfg = Config()
+    az = Azdo(cfg.org)
+    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, me), queue_job=server.queue)
+    me = az.me()
+    extra = [p.strip() for p in os.getenv("WATCH_PROJECTS", "").split(",") if p.strip()]   # normally empty: only projects Claude created are watched
+    print(f"Worker {NAME} for {me} -> {server.URL}; projects Claude created are watched, old projects ({', '.join(sorted(VOICE_ONLY))}) are voice-only; project folders in {cfg.home}")
+    last_watch = 0.0
+    while True:
+        try:
+            if not server.ping(NAME, me):  # the person has not pressed Start (or pressed Stop): do nothing at all
+                time.sleep(EVERY)
+                continue
+            job = server.claim(NAME, me)
+            if job:
+                print("job", job["id"], job["kind"])
+                engine.handle(job, server.reporter(job["id"]))
+                continue
+            engine.follow(server.reporter)
+            watched = [p for p in dict.fromkeys(engine.owned() + extra) if p.lower() not in VOICE_ONLY]
+            if watched and time.time() - last_watch > WATCH_EVERY:
+                last_watch = time.time()
+                st = engine.state()
+                seen = st.setdefault("_watch", {})
+                watch(az, watched, me, server.queue, lambda m: print(m), seen)
+                engine.save(st)
+        except urllib.error.HTTPError as exc:
+            print("server said", exc.code, "(is WORKER_TOKEN the same on the server?)", file=sys.stderr)
+        except (urllib.error.URLError, OSError) as exc:
+            print("cannot reach the server:", exc, file=sys.stderr)
+        except AzdoError as exc:
+            print("Azure DevOps:", exc, file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - the worker must keep running
+            print("problem:", type(exc).__name__, str(exc)[:200], file=sys.stderr)
+        time.sleep(EVERY)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -203,3 +203,10 @@ so there is no second sign-in and no Entra app registration or admin approval to
   time, pinned to the selected organization, enforced by a hook before the command runs.
 - `AZ_POLICY` sets what it may do: `read` (list/show/query), `write` (also create/update/add, never delete) or `full`.
 - Logging out, expiry or a restart deletes the person's sign-in folder.
+
+## Automation and Micro Management (sidebar)
+
+- **Automation**: ask Claude for a feature, a PBI or a new repo. A worker on the team PC (`worker/`, started at every sign-in by `worker/install_worker.ps1`) plans it, creates the PBI and sub-tasks in Azure DevOps if they do not exist, codes each sub-task on a `feature/` branch, commits, pushes and raises a pull request into `development` with Ezhumalai and Dhamu as reviewers. After that is merged it raises `development` into `main`. Claude never commits to `main` or `development`.
+- It also watches the current sprint of `WATCH_PROJECTS`: a PBI with sub-tasks created by the worker's person after the worker started becomes a job by itself.
+- **Micro Management**: every prompt, step, error, commit, push and pull request of every job, with how long it took, plus review wait time and a per-person summary.
+- Settings: `WORKER_TOKEN` on the server and in `worker/.env` (same value, never committed), `TEAMPULSE_URL`, `WATCH_PROJECTS`, `AZDO_ORG`, `AZDO_PROJECT`, `WORKER_REVIEWERS`, `WORKER_PR_LINES` (default 400).
