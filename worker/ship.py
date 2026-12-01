@@ -103,9 +103,10 @@ class Render:
 
     def create(self, name: str, repo_url: str, branch: str = "main") -> dict[str, Any]:
         owner = self._call("GET", "/owners?limit=1")[0]["owner"]["id"]
+        # always the free plan: Claude never creates anything that costs money
         r = self._call("POST", "/services", {
             "type": "web_service", "name": name, "ownerId": owner, "repo": repo_url, "branch": branch, "autoDeploy": "yes",
-            "serviceDetails": {"runtime": "docker", "plan": "free"   # always the free plan: Claude never creates anything that costs money, "region": os.getenv("RENDER_REGION", "oregon"),
+            "serviceDetails": {"runtime": "docker", "plan": "free", "region": os.getenv("RENDER_REGION", "oregon"),
                                "envSpecificDetails": {"dockerfilePath": "./Dockerfile", "dockerContext": "."}},
         })
         s = r["service"]
@@ -189,7 +190,7 @@ class ShipMixin:
         d = Path(rec["dir"])
         if not (d / "Dockerfile").is_file():
             rep.event("step", "The project has no Dockerfile, so Claude is adding one for Render.")
-            self._code_run("Add a Dockerfile (and a .dockerignore) so this project runs on Render: it must start the app listening on the PORT environment variable. Change nothing else.", d, rep)
+            self._code_run("Add a Dockerfile (and a .dockerignore) so this project runs on Render: it must start the app listening on the PORT environment variable. Change nothing else. Free only: nothing that costs money.", d, rep)
             if gitops.run(["status", "--porcelain"], d):
                 gitops.run(["add", "-A"], d)
                 gitops.run(["-c", "user.name=Claude (DTEK Automation)", "-c", "user.email=noreply@anthropic.com", "commit", "-q", "-m", "Add Dockerfile for Render\n\nCo-Authored-By: Claude <noreply@anthropic.com>"], d)

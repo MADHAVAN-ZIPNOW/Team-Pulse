@@ -65,6 +65,12 @@ RULES_EXISTING = (
     "- Never touch dependency files (package.json, lock files, requirements.txt, pyproject.toml and the like), CI or pipeline files, Dockerfiles, environment files or secrets. "
     "Do NOT add any dependency: use only what the project already has installed. If a test would need a library it lacks, test the logic without it, or leave that test out.\n"
 )
+FREE_ONLY = (
+    "FREE ONLY, NO EXCEPTIONS: never use, create, sign up for or recommend anything that costs money (paid plans, paid cloud services on Azure, Render or anywhere else, paid APIs or keys). "
+    "Use only free tiers, open-source libraries and what is already installed. If something would need payment, leave it out and say so in your last line.\n"
+)
+RULES = RULES + FREE_ONLY
+RULES_EXISTING = RULES_EXISTING + FREE_ONLY
 FINISH = "When finished, reply with three short lines: what you added, which existing files you had to touch and why (or 'none'), and how you checked it."
 MAX_EXISTING_EDITS = 6                      # more edited existing files than this and Claude is asked to cut them back
 MANIFESTS = {"package.json", "requirements.txt", "pyproject.toml", "pipfile", "setup.py", "setup.cfg", "go.mod", "pom.xml", "build.gradle", "composer.json", "gemfile"}
