@@ -50,12 +50,16 @@ class Stopped(Exception):
 
 class Engine:
     def __init__(self, az: Azdo, cfg: Config, brain_ask: Callable[..., str] | None = None, brain_json: Callable[[str], dict] | None = None,
-                 stop_check: Callable[[], bool] | None = None, previewer: Any = None, queue_job: Callable[..., Any] | None = None) -> None:
+                 stop_check: Callable[[], bool] | None = None, previewer: Any = None, queue_job: Callable[..., Any] | None = None,
+                 job_cancelled: Callable[[str], bool] | None = None) -> None:
         self.az, self.cfg = az, cfg
         self.stop_check = stop_check or (lambda: False)
         self.queue_job = queue_job
+        self.job_cancelled = job_cancelled
+        self._job_id = ""
+        self._who = ""
         self.previewer = previewer if previewer is not None else PreviewManager(cfg.home)
-        self.ask = brain_ask or (lambda *a, **k: brain.ask(*a, stop=self.stop_check, **k))  # Stop cuts a running Claude off at once
+        self.ask = brain_ask or (lambda *a, **k: brain.ask(*a, stop=self._stopped, **k))  # Stop cuts a running Claude off at once
         self.ask_json = brain_json or brain.ask_json
         self._reviewers: list[str] | None = None
         cfg.home.mkdir(parents=True, exist_ok=True)
@@ -93,7 +97,27 @@ class Engine:
         return self._reviewers
 
     # ---- a job from start to its first pull request ----
+    def _stopped(self) -> bool:
+        """Stop was pressed, or this job was cancelled on the page."""
+        if self.stop_check():
+            return True
+        return bool(self._job_id and self.job_cancelled and self.job_cancelled(self._job_id))
+
     def handle(self, job: dict[str, Any], rep: Reporter) -> None:
+        """Runs a job. Whatever goes wrong, at any step, is reported on the job: a job must never stay "working" for ever."""
+        self._job_id = job["id"]
+        self._who = str(job.get("by") or "")
+        try:
+            self._run(job, rep)
+        except (Stopped, brain.StoppedByUser):
+            self._discard_unfinished()
+            rep.finish(False, "Stopped by you. Claude was cut off at once. Sub-tasks already committed stay on the local feature branch; the half-done one was discarded. Nothing was pushed.")
+        except (AzdoError, gitops.GitError, brain.BrainError) as exc:
+            rep.finish(False, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            rep.finish(False, f"Unexpected problem: {type(exc).__name__}: {str(exc)[:300]}")
+
+    def _run(self, job: dict[str, Any], rep: Reporter) -> None:
         project = (job.get("project") or "").strip() or self.cfg.project
         if job["kind"] == "auto":  # spoken or free text: Claude decides what was asked, and in which project
             try:
@@ -102,7 +126,7 @@ class Engine:
                 known = []
             try:
                 c = self.ask_json("A teammate said this (it may be English, Tamil or a mix):\n---\n" + job["text"][:2000] + "\n---\n"
-                                  'Decide what they want: "none" (it is only a greeting, a test of the microphone, a question or chat: NOT a request to build or change anything), "project" (a brand new Azure DevOps project: put its name in "new_project"), "repo" (a new repository in an existing project), '
+                                  'Decide what they want: "none" (it is only a greeting, a test of the microphone, a question or chat: NOT a request to build or change anything), "project" (a brand new Azure DevOps project, only when they clearly want a whole new project and name no existing one: put its name in "new_project"; a project cannot be created inside another project, so "create a project or an app in WeCare4U" means a new "repo" in that existing project), "repo" (a new repository in an existing project), '
                                   '"pbi" (work on existing PBIs they name by number: put every number in "pbis"; if they say "all the tickets of this sprint" set "all_sprint" to true), '
                                   'or "feature" (anything else they want built). '
                                   f'If they name one of these existing projects (any spelling), put its exact name in "project", otherwise null: {", ".join(known) or "none"}. '
@@ -223,7 +247,7 @@ class Engine:
                "Pick the existing repo this work belongs in (\"repo\"), or set \"new_repo\" to a new short name if none fits.\n" if new_repo_allowed else
                "Pick the existing repo this work belongs in (\"repo\").\n")
             + 'JSON shape: {"repo": "", "new_repo": "", "pbi": {"title": "", "description": "", "acceptance": ""}, "tasks": [{"title": "", "description": ""}]}\n'
-            "Write the PBI and sub-task titles in clear English even if the request is in another language. Make 2 to 6 sub-tasks. Each sub-task must be small (about 100 to 250 changed lines) and testable, in the order they should be built."
+            "Write the PBI and sub-task titles in clear English even if the request is in another language. Give the PBI a short product title (for example 'Calculator web app'), not an instruction. The system itself already creates the repository, the main and development branches, the feature branch, the commits, the pull request and its reviewers, so NEVER make a sub-task for any of those: sub-tasks are only the code to write and the tests to write. Make 2 to 6 sub-tasks. Each sub-task must be small (about 100 to 250 changed lines) and testable, in the order they should be built."
         )
         rep.event("prompt", prompt)
         plan = self.ask_json(prompt)
@@ -261,15 +285,17 @@ class Engine:
         types = self.az.work_item_types(project)
         wtype = next((t for t in ("Product Backlog Item", "User Story", "Issue") if t in types), types[0])
         desc = f"<p>{pbi.get('description', '')}</p><p><b>Acceptance:</b> {pbi.get('acceptance', '')}</p><p><i>Created by Claude (DTEK Automation).</i></p>"
-        item = self.az.create_item(project, wtype, pbi["title"], desc, iteration=self.az.current_iteration(project), tags="claude-auto")
+        # the active sprint of an old project is the team's board: Claude's items go there only in a project Claude created; elsewhere they stay in the backlog
+        sprint = self.az.current_iteration(project) if project in self.owned() else None
+        item = self.az.create_item(project, wtype, pbi["title"], desc, iteration=sprint, tags="claude-auto", assigned_to=self._who)
         rep.event("step", f"Created {wtype} #{item['id']}: {pbi['title']}", pbi=str(item["id"]))
         return item["id"]
 
     def make_tasks(self, project: str, pbi: int, tasks: list[dict[str, Any]], rep: Reporter) -> list[dict[str, Any]]:
         out = []
-        it = self.az.current_iteration(project)
+        it = self.az.current_iteration(project) if project in self.owned() else None
         for t in tasks[:8]:
-            w = self.az.create_item(project, "Task", t["title"], f"<p>{t.get('description', '')}</p>", parent=pbi, iteration=it, tags="claude-auto")
+            w = self.az.create_item(project, "Task", t["title"], f"<p>{t.get('description', '')}</p>", parent=pbi, iteration=it, tags="claude-auto", assigned_to=self._who)
             out.append({"id": w["id"], "title": t["title"], "description": t.get("description", "")})
         rep.event("step", f"Created {len(out)} sub-tasks under PBI #{pbi}")
         return out
@@ -352,7 +378,7 @@ class Engine:
 
         branch = open_branch(parent)
         for i, t in enumerate(tasks):
-            if self.stop_check():
+            if self._stopped():
                 raise Stopped()
             t0 = time.time()
             self.az.set_state(t["id"], ACTIVE)

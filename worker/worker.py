@@ -46,8 +46,13 @@ def main() -> int:
         return 2
     cfg = Config()
     az = Azdo(cfg.org)
-    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, me), queue_job=server.queue)
-    me = az.me()
+    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled")
+    me = ""
+    while not me:                                  # `az` can be slow or signed out for a moment: wait, never run as nobody
+        me = az.me()
+        if not me:
+            print("Waiting for the Azure sign-in (az login) ...", file=sys.stderr)
+            time.sleep(30)
     extra = [p.strip() for p in os.getenv("WATCH_PROJECTS", "").split(",") if p.strip()]   # normally empty: only projects Claude created are watched
     print(f"Worker {NAME} for {me} -> {server.URL}; projects Claude created are watched, old projects ({', '.join(sorted(VOICE_ONLY))}) are voice-only; project folders in {cfg.home}")
     last_watch = 0.0

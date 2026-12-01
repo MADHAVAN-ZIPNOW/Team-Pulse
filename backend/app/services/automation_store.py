@@ -159,6 +159,8 @@ class AutomationStore:
             job = self.get(jid)
             if job is None:
                 raise KeyError(jid)
+            if job["state"] == "cancelled":   # a person cancelled it: it stays cancelled
+                return job
             job["state"] = "done" if ok else "failed"
             job["ended"] = time.time()
             self._event(job, "done" if ok else "error", text or ("Finished" if ok else "Failed"))

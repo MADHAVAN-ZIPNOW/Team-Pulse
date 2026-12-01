@@ -22,7 +22,11 @@ def run(args: list[str], cwd: str | Path, env: dict[str, str] | None = None, che
 
 
 def slug(text: str, limit: int = 40) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:limit].strip("-") or "work"
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    if len(s) > limit:  # cut at a word, not in the middle of one
+        cut = s[:limit + 1]
+        s = (cut.rsplit("-", 1)[0] if "-" in cut[limit // 2:] else cut[:limit]).strip("-")
+    return s or "work"
 
 
 def is_feature(branch: str) -> bool:

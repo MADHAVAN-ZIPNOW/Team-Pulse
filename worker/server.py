@@ -51,3 +51,11 @@ def claim(name: str, user: str) -> dict[str, Any] | None:
 
 def queue(kind: str, text: str, project: str, by: str, meta: dict[str, str]) -> dict[str, Any]:
     return call("jobs", {"kind": kind, "text": text, "project": project, "by": by, "meta": meta})
+
+
+def job_state(job_id: str) -> str:
+    """"working", "cancelled", ...: lets the worker notice that a person cancelled the job on the page."""
+    try:
+        return str(call(f"jobs/{job_id}", method="GET").get("state", ""))
+    except (urllib.error.URLError, OSError):
+        return ""

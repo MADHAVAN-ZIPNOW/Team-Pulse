@@ -45,8 +45,14 @@ class Azdo:
         return tok
 
     def me(self) -> str:
-        out = subprocess.run([az(), "account", "show", "--query", "user.name", "-o", "tsv"], capture_output=True, text=True, timeout=60)
-        return out.stdout.strip().lower()
+        for _ in range(3):
+            try:
+                out = subprocess.run([az(), "account", "show", "--query", "user.name", "-o", "tsv"], capture_output=True, text=True, timeout=90)
+            except subprocess.TimeoutExpired:
+                continue
+            if out.stdout.strip():
+                return out.stdout.strip().lower()
+        return ""
 
     def git_env(self) -> dict[str, str]:
         """Lets git use the token without it appearing in any command line."""
@@ -93,7 +99,13 @@ class Azdo:
                                 "capabilities": {"versioncontrol": {"sourceControlType": "Git"}}}
         if proc:
             body["capabilities"]["processTemplate"] = {"templateTypeId": proc["id"]}
-        op = self.call("POST", f"{self.base}/_apis/projects?api-version={API}", body)
+        try:
+            op = self.call("POST", f"{self.base}/_apis/projects?api-version={API}", body)
+        except AzdoError as exc:
+            if "TF50309" in str(exc) or " 403 " in str(exc):
+                raise AzdoError("Azure DevOps does not allow this account to create new projects (it needs the 'Create new projects' permission, which an organisation admin gives). "
+                                "Ask for a new repo inside an existing project instead, for example: create a new repo called calculator in WeCare4U.") from None
+            raise
         for _ in range(60):
             state = self.call("GET", op["url"]).get("status")
             if state == "succeeded":
@@ -160,7 +172,8 @@ class Azdo:
         except AzdoError:
             return None
 
-    def create_item(self, project: str, wtype: str, title: str, description: str = "", parent: int | None = None, iteration: str | None = None, tags: str = "") -> dict[str, Any]:
+    def create_item(self, project: str, wtype: str, title: str, description: str = "", parent: int | None = None, iteration: str | None = None, tags: str = "",
+                    assigned_to: str = "") -> dict[str, Any]:
         ops: list[dict[str, Any]] = [{"op": "add", "path": "/fields/System.Title", "value": title[:250]}]
         if description:
             ops.append({"op": "add", "path": "/fields/System.Description", "value": description})
@@ -168,6 +181,8 @@ class Azdo:
             ops.append({"op": "add", "path": "/fields/System.IterationPath", "value": iteration})
         if tags:
             ops.append({"op": "add", "path": "/fields/System.Tags", "value": tags})
+        if assigned_to:
+            ops.append({"op": "add", "path": "/fields/System.AssignedTo", "value": assigned_to})
         if parent:
             ops.append({"op": "add", "path": "/relations/-", "value": {"rel": "System.LinkTypes.Hierarchy-Reverse", "url": f"{self.base}/_apis/wit/workItems/{parent}"}})
         return self.call("POST", self.u(project, f"wit/workitems/${urllib.parse.quote(wtype)}"), ops, "application/json-patch+json")

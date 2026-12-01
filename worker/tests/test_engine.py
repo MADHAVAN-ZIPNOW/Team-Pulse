@@ -20,6 +20,7 @@ class FakeAz:
         self.remote = remote
         self.prs, self.states, self.created, self.comments = {}, {}, [], {}
         self.open, self.existing_pr = [], None
+        self.created_extra = []
 
     def git_env(self): return {}
     def repos(self, project): return [{"id": "r1", "name": "shop", "remoteUrl": str(self.remote), "defaultBranch": "refs/heads/main"}]
@@ -42,8 +43,9 @@ class FakeAz:
     def pr(self, rid, project, i): return {"status": self.prs[i]["status"], "mergeStatus": self.prs[i].get("merge", "succeeded")}
     def pr_threads_open(self, rid, project, i): return self.comments.get(i, [])
     def reply(self, rid, project, i, tid, text): self.comments[i] = []
-    def create_item(self, project, wtype, title, desc="", parent=None, iteration=None, tags=""):
+    def create_item(self, project, wtype, title, desc="", parent=None, iteration=None, tags="", assigned_to=""):
         self.created.append((wtype, title, parent, tags))
+        self.created_extra.append({"title": title, "iteration": iteration, "assigned_to": assigned_to})
         return {"id": 100 + len(self.created)}
     def open_pbis(self, project, limit=60): return self.open
     def projects(self): return ["P", "Old Project"]
@@ -355,3 +357,51 @@ def test_chat_and_tests_of_the_microphone_never_become_work(world):
     e.ask_json = lambda p: {"kind": "none"}
     e.handle({"id": "jc", "kind": "auto", "text": "hi can you hear me", "project": "P", "by": "a@x.com", "meta": {"voice": "1"}}, rep)
     assert finished == [(True, "That was not a work request, so nothing was created or changed.")] and not az.prs
+
+
+def test_a_refused_project_creation_fails_the_job_with_a_clear_message_instead_of_hanging(world):
+    e, az, rep, events, finished, remote, ask = world
+    from azdo import AzdoError
+    az.projects = lambda: ["P"]
+    az.create_project = lambda name: (_ for _ in ()).throw(AzdoError("Azure DevOps does not allow this account to create new projects"))
+    e.ask_json = lambda p: {"kind": "project", "new_project": "Calculator Test"}
+    e.handle({"id": "jx", "kind": "auto", "text": "create a new project called Calculator Test", "project": "", "by": "a@x.com", "meta": {}}, rep)
+    assert finished and finished[0][0] is False and "create new projects" in finished[0][1] and e.owned() == []
+
+
+def test_cancelling_the_job_on_the_page_stops_the_worker_at_once(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.job_cancelled = lambda jid: jid == "j1"                 # the person pressed Cancel on this job
+    e.handle(JOB, rep)
+    assert finished and finished[0][0] is False and "Stopped by you" in finished[0][1] and not az.prs
+
+
+def test_items_made_in_an_old_project_stay_out_of_its_sprint_and_are_assigned_to_the_person_who_asked(world):
+    e, az, rep, events, finished, remote, ask = world
+    plan = {"repo": "shop", "pbi": {"title": "Calculator web app", "description": "d"}, "tasks": [{"title": "Calculator logic", "description": ""}]}
+    e.ask_json = lambda p: plan
+    e.handle({"id": "jr", "kind": "feature", "text": "build a calculator", "project": "P", "by": "madhavan@x.com", "meta": {}}, rep)
+    assert not finished, [x for x in events if x[0] == "error"]
+    assert az.created_extra and all(x["iteration"] is None and x["assigned_to"] == "madhavan@x.com" for x in az.created_extra)    # backlog, not the team's sprint
+    e.mark_owned("P")                                                                                                            # in a project Claude owns, the sprint is Claude's to use
+    az.created_extra.clear()
+    e.handle({"id": "jr2", "kind": "feature", "text": "build a calculator", "project": "P", "by": "madhavan@x.com", "meta": {}}, rep)
+    assert az.created_extra and all(x["iteration"] == "P\\Sprint 1" for x in az.created_extra)
+
+
+def test_the_plan_never_asks_claude_to_do_what_the_system_does_itself(world):
+    e, az, rep, events, finished, remote, ask = world
+    seen = []
+    e.ask_json = lambda p: (seen.append(p), {"repo": "shop", "pbi": {"title": "T", "description": ""}, "tasks": [{"title": "Code", "description": ""}]})[1]
+    e.handle({"id": "jp2", "kind": "feature", "text": "build a thing", "project": "P", "by": "a@x.com", "meta": {}}, rep)
+    prompt = next(p for p in seen if "You plan software work" in p)
+    assert "NEVER make a sub-task" in prompt and "pull request" in prompt and "branches" in prompt
+
+
+def test_a_branch_name_is_cut_at_a_word():
+    import gitops
+
+    assert gitops.slug("Create calculator-app repository with a working simple calculator", 30) == "create-calculator-app"
+    assert gitops.slug("Add pagination to the orders API", 40) == "add-pagination-to-the-orders-api"
+    assert gitops.slug("x" * 80, 20) == "x" * 20
+    assert gitops.slug("", 10) == "work"

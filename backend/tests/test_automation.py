@@ -353,3 +353,12 @@ def test_whisper_is_off_on_render_and_can_be_forced(monkeypatch):
     monkeypatch.setenv("VOICE_STT", "0")
     monkeypatch.delenv("RENDER")
     assert voice_stt.enabled() is False
+
+
+def test_a_cancelled_job_stays_cancelled_when_the_worker_reports_its_end(tmp_path):
+    st = make(tmp_path)
+    j = st.create("auto", "build something", "a@x.com")
+    st.claim("w")
+    st.cancel(j["id"])
+    st.finish(j["id"], False, "Stopped by you")
+    assert st.get(j["id"])["state"] == "cancelled"
