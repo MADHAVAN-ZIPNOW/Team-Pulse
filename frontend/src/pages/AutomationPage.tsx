@@ -35,12 +35,19 @@ function Request({ job }: { job: AutoJob }) {
       </div>
       {job.state === "needs_approval" && (
         <div className="mt-3 rounded-xl border-2 p-3" style={{ borderColor: "#f97316", background: "#fff7ed" }} role="alert">
-          <div className="text-sm font-semibold" style={{ color: "#c2410c" }}>Claude is waiting for your OK. Nothing has been changed yet.</div>
+          <div className="text-sm font-semibold" style={{ color: "#c2410c" }}>{job.approvalKind === "review" ? "Check it on localhost, then decide about the pull request. Nothing is pushed yet." : "Claude is waiting for your OK. Nothing has been changed yet."}</div>
           <p className="mt-1 text-sm text-slate-200">{job.approvalText}</p>
-          <div className="mt-2 flex gap-2">
-            <button onClick={() => api.autoApprove(job.id, true).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-emerald-600 px-5 py-1.5 text-sm font-bold text-white">Approve</button>
-            <button onClick={() => api.autoApprove(job.id, false).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-red-600 px-5 py-1.5 text-sm font-bold text-white">No, cancel</button>
+          {job.approvalKind === "review" && job.preview && <a href={job.preview.url} target="_blank" rel="noreferrer" className="mt-1 inline-block rounded-lg bg-emerald-600 px-4 py-1 text-sm font-bold text-white">🖥 Open {job.preview.url.replace("http://", "")}</a>}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button onClick={() => api.autoApprove(job.id, true).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-emerald-600 px-5 py-1.5 text-sm font-bold text-white">{job.approvalKind === "review" ? "Yes, raise the pull request" : "Approve"}</button>
+            <button onClick={() => api.autoApprove(job.id, false).then(() => window.dispatchEvent(new Event("auto-reload")))} className="rounded-lg bg-red-600 px-5 py-1.5 text-sm font-bold text-white">{job.approvalKind === "review" ? "No, do not raise it" : "No, cancel"}</button>
           </div>
+          {job.approvalKind === "review" && (
+            <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); const f = e.currentTarget; const v = (f.elements.namedItem("change") as HTMLInputElement).value.trim(); if (v) void api.autoApprove(job.id, false, v).then(() => { f.reset(); window.dispatchEvent(new Event("auto-reload")); }); }}>
+              <input name="change" maxLength={500} placeholder="…or tell Claude what to change, then press Change" className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800" />
+              <button className="rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-bold text-white">Change</button>
+            </form>
+          )}
         </div>
       )}
       <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-950" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
@@ -128,7 +135,7 @@ export function AutomationPage() {
         <div className="flex h-full transition-transform duration-500 ease-in-out" style={{ width: `${total * 100}%`, transform: `translateX(-${(at * 100) / total}%)` }}>
           <section className="flex h-full min-w-0 flex-col overflow-hidden px-1" style={{ width: `${100 / total}%` }} aria-hidden={at !== 0}>
             <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-800 shadow-sm" style={{ background: "#fcfaf8" }}>
-              <div className="min-h-0 flex-1"><VoiceOrb running={on} pending={list.find((j) => j.state === "needs_approval") ? { id: list.find((j) => j.state === "needs_approval")!.id } : null} onStarted={() => workers.reload()} active={at === 0} onSent={() => { jobs.reload(); }} /></div>
+              <div className="min-h-0 flex-1"><VoiceOrb running={on} pending={list.find((j) => j.state === "needs_approval") ? { id: list.find((j) => j.state === "needs_approval")!.id, review: list.find((j) => j.state === "needs_approval")!.approvalKind === "review" } : null} onStarted={() => workers.reload()} active={at === 0} onSent={() => { jobs.reload(); }} /></div>
               <p className="px-4 pb-2 text-center text-xs text-slate-400">Say it like you would tell a teammate: “I need a login page with password reset”, or “create a repo for the shop app”. Claude makes the PBI and sub-tasks, codes them and raises pull requests. It never changes main or development directly.</p>
             </div>
           </section>

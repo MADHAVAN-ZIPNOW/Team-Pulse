@@ -129,7 +129,7 @@ export interface AutoEvent { t: number; kind: string; text: string; meta?: Recor
 export interface AutoJob {
   id: string; kind: string; text: string; project: string; by: string; state: string; created: number; started: number | null; ended: number | null;
   worker: string; branch: string; pr: string; events?: AutoEvent[]; eventCount?: number;
-  stage?: number; progress?: number; lastEvent?: string; approvalText?: string; chat?: boolean; git?: GitInfo; meta?: Record<string, string>;
+  stage?: number; progress?: number; approvalKind?: string; lastEvent?: string; approvalText?: string; chat?: boolean; git?: GitInfo; meta?: Record<string, string>;
   preview?: { url: string; repo: string; project: string; branch: string; t: number };
 }
 export interface MicroSummary {
@@ -244,8 +244,8 @@ export const api = {
   autoJob: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}`),
   autoCreate: (kind: string, text: string, project: string, meta?: Record<string, string>) =>
     request<AutoJob>("/api/automation/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, text, project, meta }) }),
-  autoApprove: (id: string, yes: boolean) =>
-    request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ yes }) }),
+  autoApprove: (id: string, yes: boolean, note = "") =>
+    request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ yes, note }) }),
   autoRetry: (id: string) => request<AutoJob>(`/api/automation/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   autoPr: (id: string, pr: number, doIt: "accept" | "decline") => request<{ status: string }>(`/api/automation/jobs/${encodeURIComponent(id)}/pr/${pr}/${doIt}`, { method: "POST" }),
   autoDelete: (id: string) => request<{ status: string }>(`/api/automation/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),

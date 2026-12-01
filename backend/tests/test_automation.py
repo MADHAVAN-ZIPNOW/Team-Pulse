@@ -549,3 +549,15 @@ def test_a_request_can_be_deleted_by_its_owner_but_not_while_working(tmp_path):
     st.cancel(j["id"])
     assert c.delete(f"/api/automation/jobs/{j['id']}").status_code == 200
     assert st.list() == [] and c.delete(f"/api/automation/jobs/{j['id']}").status_code == 404
+
+
+def test_a_change_request_while_reviewing_locally_goes_back_to_claude(tmp_path):
+    st = make(tmp_path)
+    j = st.create("auto", "calc", "a@x.com")
+    st.event(j["id"], "approval", "I finished the code.", {"ask": "review"})
+    assert st.get(j["id"])["state"] == "needs_approval" and st.list()[0]["approvalKind"] == "review"
+    r = st.approve(j["id"], False, "make the button blue")
+    assert r["approval"] == "changes" and r["approval_note"] == "make the button blue" and r["state"] == "working"
+    st.event(j["id"], "approval", "I finished the code again.", {"ask": "review"})
+    assert st.get(j["id"])["approval"] == ""                                                                          # asked again: no stale answer
+    assert st.approve(j["id"], False)["state"] == "cancelled"                                                         # a plain no still cancels

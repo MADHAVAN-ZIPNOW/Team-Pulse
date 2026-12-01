@@ -24,7 +24,10 @@ type Said = { who: "you" | "claude"; main: string };
 /** What Claude says out loud for a step the worker reported ("" = not worth saying), in the language you spoke. */
 function sentenceFor(e: AutoEvent, ta = false): string {
   const t = e.text;
-  if (e.kind === "approval") return ta ? `${t} தொடங்கலாமா? ஆம் அல்லது வேண்டாம் என்று சொல்லுங்கள்.` : `${t} Shall I go ahead? Say yes or no.`;
+  if (e.kind === "approval") {
+    if (/^I finished the code/.test(t)) return ta ? "குறியீடு தயார். localhost-இல் பாருங்கள். புல் ரிக்வெஸ்ட் உருவாக்கலாமா? ஆம் என்று சொல்லுங்கள், அல்லது என்ன மாற்ற வேண்டும் என்று சொல்லுங்கள்." : "The code is ready and running on localhost. Have a look. Shall I raise the pull request? Say yes, or tell me what to change.";
+    return ta ? `${t} தொடங்கலாமா? ஆம் அல்லது வேண்டாம் என்று சொல்லுங்கள்.` : `${t} Shall I go ahead? Say yes or no.`;
+  }
   if (ta) {
     if (e.kind === "step") {
       const p = /^Plan: (.+) \((\d+) sub-tasks\)$/.exec(t);
@@ -72,7 +75,7 @@ function Dock({ label, on, onClick, children, ring }: { label: string; on?: bool
 }
 const ICON = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", width: 20, height: 20, viewBox: "0 0 24 24", "aria-hidden": true } as const;
 
-export function VoiceOrb({ onSent, onStarted, running, pending = null, active = true }: { onSent: () => void; onStarted?: () => void; running: boolean; pending?: { id: string } | null; active?: boolean }) {
+export function VoiceOrb({ onSent, onStarted, running, pending = null, active = true }: { onSent: () => void; onStarted?: () => void; running: boolean; pending?: { id: string; review?: boolean } | null; active?: boolean }) {
   const [phase, setPhaseState] = useState<Phase>("idle");
   const phaseRef = useRef<Phase>("idle");
   const setPhase = useCallback((p: Phase | ((q: Phase) => Phase)) => {   // the phase is also kept in a ref, so the speech callbacks always see the real one
@@ -255,6 +258,20 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
     const tamil = TAMIL.test(text) || detected.current === "ta";
     // a question from Claude is waiting ("shall I go ahead?"): yes or no answers it, and nothing else is done with the sentence
     const waiting = pendingRef.current;
+    if (waiting?.review && !YES.test(text) && !NO.test(text)) {      // Claude asked "shall I raise the pull request?": anything else you say is the change you want
+      try {
+        await api.autoApprove(waiting.id, false, text);
+        onSent();
+        setPhase("sent");
+        window.setTimeout(() => setPhase((p) => (p === "sent" ? "idle" : p)), 2000);
+        say("Okay. I will change that and show it to you again.", tamil ? "சரி. அதை மாற்றி மீண்டும் காட்டுகிறேன்." : undefined);
+        follow(waiting.id);
+      } catch {
+        setPhase("idle");
+        say("I could not send that change. Please type it on the request.");
+      }
+      return;
+    }
     if (waiting && (YES.test(text) || NO.test(text))) {
       const yes = YES.test(text);
       try {

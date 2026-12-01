@@ -725,3 +725,27 @@ def test_deploy_says_so_when_there_is_no_project_to_deploy(shipworld):
     e.ask_json = lambda p: {"kind": "deploy", "new_project": None}
     e.handle({"id": "j", "kind": "auto", "text": "deploy", "by": "a@x.com", "meta": {}}, rep)
     assert finished[-1][0] is False and "which project" in finished[-1][1]
+
+
+def test_the_work_is_shown_on_localhost_and_only_after_yes_a_pull_request_is_raised(world):
+    e, az, rep, events, finished, remote, ask = world
+    answers = iter([("changes", "make the button blue"), ("yes", "")])
+    shown = []
+    e.job_answer = lambda jid: next(answers)
+    e.approval_poll = 0
+    e.previewer = type("P", (), {"start": lambda s, *a, **k: shown.append(1) or "http://localhost:7123", "stop": lambda s, j: None})()
+    e.handle(JOB, rep)
+    asked = [x[1] for x in events if x[0] == "approval"]
+    assert len([a for a in asked if a.startswith("I finished the code")]) == 2 and "localhost:7123" in [x[1] for x in events if x[0] == "preview"][0] and len(shown) == 2   # shown, changed, shown again
+    assert any(x[1].startswith("Changing it as you asked") for x in events)
+    assert any(x[0] == "pr" for x in events)                                                                          # only after yes
+
+
+def test_no_pull_request_when_the_person_says_no_after_looking(world):
+    e, az, rep, events, finished, remote, ask = world
+    e.job_answer = lambda jid: ("no", "")
+    e.approval_poll = 0
+    e.previewer = type("P", (), {"start": lambda s, *a, **k: "http://localhost:7123", "stop": lambda s, j: None})()
+    e.handle(JOB, rep)
+    assert not any(x[0] == "pr" for x in events) and finished and finished[-1][0] is False
+    assert az.prs == {}                                                                                               # nothing was pushed or raised

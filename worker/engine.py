@@ -97,13 +97,14 @@ class Rejected(Exception):
 class Engine(ShipMixin):
     def __init__(self, az: Azdo, cfg: Config, brain_ask: Callable[..., str] | None = None, brain_json: Callable[[str], dict] | None = None,
                  stop_check: Callable[[], bool] | None = None, previewer: Any = None, queue_job: Callable[..., Any] | None = None,
-                 job_cancelled: Callable[[str], bool] | None = None, job_approval: Callable[[str], str] | None = None,
+                 job_cancelled: Callable[[str], bool] | None = None, job_approval: Callable[[str], str] | None = None, job_answer: Callable[[str], tuple[str, str]] | None = None,
                  approval_wait: float = float(os.getenv("WORKER_APPROVAL_WAIT", "1800")), approval_poll: float = 3.0) -> None:
         self.az, self.cfg = az, cfg
         self.stop_check = stop_check or (lambda: False)
         self.queue_job = queue_job
         self.job_cancelled = job_cancelled
         self.job_approval = job_approval
+        self.job_answer = job_answer
         self.approval_wait, self.approval_poll = approval_wait, approval_poll
         self._job_id = ""
         self._who = ""
@@ -501,8 +502,13 @@ class Engine(ShipMixin):
             rep.event("step", f"Working on branch {name} (from {stack_on})", branch=name)
             return name
 
+        reviewed = [False]
+
         def raise_pr(final: bool) -> None:
             nonlocal part, parent, branch, group
+            if not reviewed[0]:                     # before anything is pushed: run it, show it, and ask
+                reviewed[0] = True
+                self.local_review(job, project, repo, branch, d, goal, existing_repo, rep)
             gitops.push(d, env)
             lines = gitops.changed_lines(d, parent)
             old = self.az.find_pr(repo["id"], project, branch, parent)  # a pull request that is already open for this branch is reused
@@ -558,10 +564,51 @@ class Engine(ShipMixin):
         if not gitops.run(["log", "--oneline", f"origin/{parent}..HEAD"], d):
             raise gitops.GitError("Claude changed nothing, so there is nothing to review.")
         raise_pr(True)
-        self.preview(job, project, repo, branch, d, rep)
+        if self.job_answer is None:
+            self.preview(job, project, repo, branch, d, rep)
         st = self.state()  # re-read: the watcher keeps its memory in the same file
         st[job["id"]] = {"project": project, "repo_id": repo["id"], "repo": repo["name"], "pbi": pbi, "tasks": [t["id"] for t in done_tasks], "prs": prs, "released": False, "goal": goal[:300]}
         self.save(st)
+
+    def local_review(self, job: dict[str, Any], project: str, repo: dict[str, Any], branch: str, d: Path, goal: str, existing_repo: bool, rep: Reporter) -> None:
+        """The work is coded and committed on the local branch, but nothing is pushed yet. Claude runs it on localhost, gives the link, and asks: shall I raise the
+        pull request? "Yes" goes on. A change request is done by Claude, shown again, and asked again. "No" leaves the code on the local branch and raises nothing."""
+        if self.job_answer is None:                 # no way to ask: keep the old behaviour (the pull request goes to the reviewers, who check it anyway)
+            return
+        for round_ in range(6):
+            self.previewer.stop(job["id"])
+            url = None
+            try:
+                url = self.previewer.start(job["id"], project, repo["name"], branch, d, lambda m: rep.event("step", m))
+            except Exception as exc:  # noqa: BLE001 - no preview must not block the question
+                rep.event("note", f"Could not run it on localhost: {str(exc)[:200]}")
+            if url:
+                rep.event("preview", f"Running on {url} (open it on this PC)", url=url, branch=branch, repo=repo["name"], project=project)
+            where = f"It is running on {url}. Look at it." if url else "It has nothing that can run on localhost, so check the code on the branch."
+            rep.event("approval", f"I finished the code. {where} Shall I raise the pull request for the reviewers? Say yes, or tell me what to change.", ask="review")
+            waited = 0.0
+            while True:
+                if self._stopped():
+                    raise Stopped()
+                answer, note = self.job_answer(self._job_id)
+                if answer in ("yes", "no", "changes"):
+                    break
+                if waited >= self.approval_wait:
+                    raise Rejected(f"No answer in {round(self.approval_wait / 60)} minutes, so no pull request was raised. The code stays on the local branch {branch}.")
+                time.sleep(self.approval_poll)
+                waited += self.approval_poll
+            if answer == "yes":
+                return
+            if answer == "no":
+                raise Rejected(f"You did not want the pull request, so nothing was pushed. The code stays on the local branch {branch}.")
+            rep.event("step", f"Changing it as you asked: {note[:200]}")
+            self._code_run(f"You are a senior engineer on branch {branch}. Product backlog item: {goal[:800]}\nThe person looked at the running result and asks for this change: {note}\n"
+                           "Make exactly this change, nothing more.\n" + (RULES_EXISTING if existing_repo else "") + RULES + FINISH, d, rep)
+            if existing_repo:
+                self.guard_existing(d, rep)
+            sha = gitops.commit_all(d, f"Change as asked: {note[:80]}")
+            rep.event("commit" if sha else "note", f"{sha} Change as asked: {note[:80]}" if sha else "That change did not alter any file.", **({"sha": sha} if sha else {}))
+        raise Rejected("Too many change rounds. Nothing was pushed; the code stays on the local branch. Ask again to continue.")
 
     def _discard_unfinished(self, folder: Path | None = None) -> None:
         """After Stop cut Claude off in the middle of a sub-task: undo a half-done merge and throw away uncommitted edits, so the folder is clean for the next job.

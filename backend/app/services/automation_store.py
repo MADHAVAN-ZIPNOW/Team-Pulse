@@ -161,7 +161,8 @@ class AutomationStore:
             if job:
                 idx, pct = stage_of(job)
                 out.append({k: v for k, v in job.items() if k != "events"} | {"eventCount": len(job["events"]), "stage": idx, "progress": pct, "lastEvent": job["events"][-1]["text"][:160] if job["events"] else "", "chat": is_chat(job), "git": git_info(job), "live": job.get("live"), "pendingActions": [{"pr": a["pr"], "do": a["do"]} for a in job.get("pr_actions", [])],
-                                                                                          "approvalText": job.get("approval_text", "") if job["state"] == "needs_approval" else ""})
+                                                                                          "approvalText": job.get("approval_text", "") if job["state"] == "needs_approval" else "",
+                                                                                          "approvalKind": job.get("approval_kind", "go") if job["state"] == "needs_approval" else ""})
         return out
 
     def claim(self, worker: str, who: str = "") -> dict[str, Any] | None:
@@ -190,6 +191,8 @@ class AutomationStore:
             if kind == "approval":          # in a real project nothing is changed until the person says yes
                 job["state"] = "needs_approval"
                 job["approval"] = ""
+                job["approval_note"] = ""
+                job["approval_kind"] = "review" if meta.get("ask") == "review" else "go"     # "review": the work runs on localhost and the person decides about the pull request
                 job["approval_text"] = hide_secrets(text)[:900]
             if kind == "pr" and meta.get("url"):
                 job["pr"] = str(meta["url"])[:300]
@@ -215,7 +218,7 @@ class AutomationStore:
             self.store.put(f"job_{jid}", job)
             return job
 
-    def approve(self, jid: str, yes: bool) -> dict[str, Any]:
+    def approve(self, jid: str, yes: bool, note: str = "") -> dict[str, Any]:
         """The person answers the question Claude asked before changing a real project. Yes: it goes on. No: the job is cancelled and nothing was changed."""
         with self._lock:
             job = self.get(jid)
@@ -223,13 +226,19 @@ class AutomationStore:
                 raise KeyError(jid)
             if job["state"] != "needs_approval":
                 raise ValueError("That job is not waiting for an answer.")
+            note = note.strip()[:1000]
+            if note and not yes and job.get("approval_kind") == "review":      # "change this first": Claude changes the code and asks again
+                job.update(approval="changes", approval_note=note, state="working")
+                self._event(job, "note", f"You asked for a change: {hide_secrets(note)}")
+                self.store.put(f"job_{jid}", job)
+                return job
             job["approval"] = "yes" if yes else "no"
             if yes:
                 job["state"] = "working"
-                self._event(job, "note", "You approved. Claude starts.")
+                self._event(job, "note", "You approved. Claude raises the pull request." if job.get("approval_kind") == "review" else "You approved. Claude starts.")
             else:
                 job.update(state="cancelled", ended=time.time())
-                self._event(job, "note", "You said no. Nothing was changed.")
+                self._event(job, "note", "You said no. No pull request was raised." if job.get("approval_kind") == "review" else "You said no. Nothing was changed.")
             self.store.put(f"job_{jid}", job)
             return job
 

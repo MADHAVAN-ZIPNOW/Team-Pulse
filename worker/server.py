@@ -84,6 +84,17 @@ def job_approval(job_id: str) -> str:
     return str(j.get("approval", ""))
 
 
+def job_answer(job_id: str) -> tuple[str, str]:
+    """(answer, note): "yes", "no", "changes" (with what to change) or "" while the person has not answered. A cancelled job counts as no."""
+    try:
+        j = call(f"jobs/{job_id}", method="GET")
+    except (urllib.error.URLError, OSError):
+        return "", ""
+    if j.get("state") == "cancelled":
+        return "no", ""
+    return str(j.get("approval", "")), str(j.get("approval_note", ""))
+
+
 def claude_account() -> tuple[str, str]:
     """(name, token) of the shared Claude account the whole app is using. ("", "") when the server has none: the PC's own Claude login is used then."""
     try:

@@ -65,7 +65,7 @@ def main() -> int:
     cfg = Config()
     az = Azdo(cfg.org)
     serving = [""]                                 # the person whose job is running now: only their Stop button stops it
-    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, serving[0] or me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval)
+    engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, serving[0] or me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval, job_answer=server.job_answer)
     me = ""
     while not me:                                  # `az` can be slow or signed out for a moment: wait, never run as nobody
         me = az.me()

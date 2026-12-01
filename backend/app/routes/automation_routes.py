@@ -77,6 +77,7 @@ class SwitchBody(BaseModel):
 
 class ApproveBody(BaseModel):
     yes: bool
+    note: str = Field(default="", max_length=1000)     # "change this first" (only when Claude asked whether to raise the pull request)
 
 
 class LiveBody(BaseModel):
@@ -222,7 +223,7 @@ async def approve_job(request: Request, jid: str, body: ApproveBody, session: An
     if job["by"] != _me(session):
         raise HTTPException(status_code=403, detail="Only the person who asked can answer this.")
     try:
-        return {k: v for k, v in st.approve(jid, body.yes).items() if k != "events"}
+        return {k: v for k, v in st.approve(jid, body.yes, body.note).items() if k != "events"}
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
