@@ -23,6 +23,7 @@ import brain
 import gitops
 from azdo import Azdo, AzdoError
 from preview import PreviewManager
+from ship import ShipError, ShipMixin
 
 PR_LIMIT = int(os.getenv("WORKER_PR_LINES", "400"))
 ACTIVE = ["Active", "In Progress", "Doing"]
@@ -87,7 +88,7 @@ class Rejected(Exception):
     """The person said no, or did not answer: nothing was changed."""
 
 
-class Engine:
+class Engine(ShipMixin):
     def __init__(self, az: Azdo, cfg: Config, brain_ask: Callable[..., str] | None = None, brain_json: Callable[[str], dict] | None = None,
                  stop_check: Callable[[], bool] | None = None, previewer: Any = None, queue_job: Callable[..., Any] | None = None,
                  job_cancelled: Callable[[str], bool] | None = None, job_approval: Callable[[str], str] | None = None,
@@ -158,7 +159,7 @@ class Engine:
         except (Stopped, brain.StoppedByUser):
             self._discard_unfinished()
             rep.finish(False, "Stopped by you. Claude was cut off at once. Sub-tasks already committed stay on the local feature branch; the half-done one was discarded. Nothing was pushed.")
-        except (AzdoError, gitops.GitError, brain.BrainError) as exc:
+        except (AzdoError, gitops.GitError, brain.BrainError, ShipError) as exc:
             rep.finish(False, str(exc))
         except Exception as exc:  # noqa: BLE001
             rep.finish(False, f"Unexpected problem: {type(exc).__name__}: {str(exc)[:300]}")
@@ -172,16 +173,27 @@ class Engine:
                 known = []
             try:
                 c = self.ask_json("A teammate said this (it may be English, Tamil or a mix):\n---\n" + job["text"][:2000] + "\n---\n"
-                                  'Decide what they want: "none" (it is only a greeting, a test of the microphone, a question or chat: NOT a request to build or change anything), "project" (a brand new Azure DevOps project, only when they clearly want a whole new project and name no existing one: put its name in "new_project"; a project cannot be created inside another project, so "create a project or an app in WeCare4U" means a new "repo" in that existing project), "repo" (a new repository in an existing project), '
+                                  'Decide what they want: "none" (it is only a greeting, a test of the microphone, a question or chat: NOT a request to build or change anything), "github" (a brand new project, app or repository that does NOT say Azure: it is created on GitHub; put its name in "new_project"), "deploy" (they want a project published or deployed, for example on Render: put the name of the project in "new_project", or null for the latest one), "project" (a brand new AZURE DevOps project, only when they say Azure and name no existing project: put its name in "new_project"; a project cannot be created inside another project, so "create a project or an app in WeCare4U" means a new "repo" in that existing project), "repo" (a new repository in an existing project), '
                                   '"pbi" (work on existing PBIs they name by number: put every number in "pbis"; if they say "all the tickets of this sprint" set "all_sprint" to true), '
                                   'or "feature" (anything else they want built). '
                                   f'If they name one of these existing projects (any spelling), put its exact name in "project", otherwise null: {", ".join(known) or "none"}. '
-                                  'JSON: {"kind": "none|project|repo|pbi|feature", "pbis": [], "all_sprint": false, "project": null, "new_project": null}')
+                                  'JSON: {"kind": "none|github|deploy|project|repo|pbi|feature", "pbis": [], "all_sprint": false, "project": null, "new_project": null}')
             except brain.BrainError:
                 c = {}
-            kind = c.get("kind") if c.get("kind") in ("none", "project", "repo", "pbi", "feature") else "feature"
+            kind = c.get("kind") if c.get("kind") in ("none", "github", "deploy", "project", "repo", "pbi", "feature") else "feature"
             if kind == "none":  # a greeting or a question is never turned into work
                 rep.finish(True, "That was not a work request, so nothing was created or changed.")
+                return
+            if kind in ("github", "deploy"):
+                label = "A new GitHub project" if kind == "github" else "Deploy to Render"
+                rep.event("step", f"Understood as: {label}")
+                try:
+                    if kind == "github":
+                        self.ship_new(str(c.get("new_project") or ""), job, rep)
+                    else:
+                        self.ship_deploy(str(c.get("new_project") or ""), job, rep)
+                except ShipError as exc:
+                    rep.finish(False, str(exc))
                 return
             named = next((k for k in known if k.lower() == str(c.get("project") or "").lower()), "")
             if named and not (job.get("project") or "").strip():

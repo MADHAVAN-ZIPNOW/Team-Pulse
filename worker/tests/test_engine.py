@@ -656,3 +656,72 @@ def test_an_admins_accept_and_decline_are_done_in_azure_devops(world):
     rep.actions = lambda: [{"pr": 1, "do": "accept", "by": "Abi"}]
     e.follow(lambda jid: rep)
     assert done == [("accept", 1)] and any("accepted by Abi" in x[1] for x in events)
+
+
+class FakeGithub:
+    token, owner = "t", "TeamAcct"
+    def __init__(self): self.created = []
+    def login(self): return self.owner
+    def exists(self, name): return False
+    def create_repo(self, name, private=True):
+        self.created.append((name, private))
+        return {"url": f"https://github.com/TeamAcct/{name}", "clone": str(self.remote), "full": f"TeamAcct/{name}"}
+    def git_env(self): return {}
+
+
+class FakeRender:
+    key = "k"
+    def __init__(self, existing=None): self.existing, self.calls = existing, []
+    def find_by_repo(self, url): return self.existing
+    def create(self, name, url, branch="main"): self.calls.append(("create", name)); return {"id": "srv-1", "name": name, "url": "https://x.onrender.com"}
+    def deploy(self, sid): self.calls.append(("deploy", sid)); return "d1"
+    def latest(self, sid): return "d1", "live"
+    def service_url(self, sid): return "https://x.onrender.com"
+
+
+@pytest.fixture
+def shipworld(tmp_path):
+    remote = tmp_path / "gh.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True, capture_output=True)
+    events, finished, answers = [], [], {"approval": "yes"}
+    cfg = Config(home=tmp_path / "home", state_file=tmp_path / "state.json")
+    e = Engine(FakeAz(remote), cfg, brain_ask=lambda prompt, cwd=None, code=False: (Path(cwd) / "app.py").write_text("print(1)") or "built",
+               brain_json=lambda p: {"kind": "github", "new_project": "Shop App"}, job_approval=lambda jid: answers["approval"], approval_poll=0)
+    gh = FakeGithub(); gh.remote = remote
+    e.github, e.render, e.ship_poll = gh, FakeRender(), 0
+    rep = Reporter(lambda k, t, **m: events.append((k, t)), lambda ok, t="": finished.append((ok, t)))
+    return e, gh, rep, events, finished, remote, answers
+
+
+def test_a_new_project_without_azure_is_created_on_github_and_pushed(shipworld):
+    e, gh, rep, events, finished, remote, answers = shipworld
+    e.handle({"id": "j", "kind": "auto", "text": "create a shop app", "by": "a@x.com", "meta": {}}, rep)
+    assert gh.created == [("shop-app", True)] and finished and finished[-1][0] is True
+    assert any(k == "approval" for k, _ in events)                                      # creating a repository is asked first
+    head = subprocess.run(["git", "log", "--oneline", "main"], cwd=remote, capture_output=True, text=True).stdout
+    assert "Initial version" in head
+    assert e.state()["_github"]["shop-app"]["url"].endswith("/shop-app")
+
+
+def test_no_github_repository_is_created_when_the_person_says_no(shipworld):
+    e, gh, rep, events, finished, remote, answers = shipworld
+    answers["approval"] = "no"
+    e.handle({"id": "j", "kind": "auto", "text": "create a shop app", "by": "a@x.com", "meta": {}}, rep)
+    assert gh.created == [] and finished[-1][0] is False
+
+
+def test_deploy_creates_a_service_for_a_new_project_and_reuses_it_for_a_known_one(shipworld):
+    e, gh, rep, events, finished, remote, answers = shipworld
+    e.handle({"id": "j", "kind": "auto", "text": "create a shop app", "by": "a@x.com", "meta": {}}, rep)
+    e.ask_json = lambda p: {"kind": "deploy", "new_project": "shop app"}
+    e.handle({"id": "j2", "kind": "auto", "text": "deploy shop app", "by": "a@x.com", "meta": {}}, rep)
+    assert e.render.calls == [("create", "shop-app")] and "live" in finished[-1][1]
+    e.handle({"id": "j3", "kind": "auto", "text": "deploy shop app again", "by": "a@x.com", "meta": {}}, rep)   # now it has a service: just redeploy it
+    assert e.render.calls[-1] == ("deploy", "srv-1") and len([c for c in e.render.calls if c[0] == "create"]) == 1
+
+
+def test_deploy_says_so_when_there_is_no_project_to_deploy(shipworld):
+    e, gh, rep, events, finished, remote, answers = shipworld
+    e.ask_json = lambda p: {"kind": "deploy", "new_project": None}
+    e.handle({"id": "j", "kind": "auto", "text": "deploy", "by": "a@x.com", "meta": {}}, rep)
+    assert finished[-1][0] is False and "which project" in finished[-1][1]
