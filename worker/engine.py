@@ -25,6 +25,7 @@ from preview import PreviewManager
 
 PR_LIMIT = int(os.getenv("WORKER_PR_LINES", "400"))
 ACTIVE = ["Active", "In Progress", "Doing"]
+COMMITTED = ["Committed", "Active", "In Progress", "Doing"]
 CLOSED = ["Closed", "Done", "Resolved"]
 
 
@@ -349,6 +350,7 @@ class Engine:
     def build(self, job: dict[str, Any], project: str, repo: dict[str, Any], pbi: int, tasks: list[dict[str, Any]], goal: str, rep: Reporter) -> None:
         d = self.checkout(project, repo, rep)
         self._workdir = d  # remembered so that Stop can clean up a task that was cut off half way
+        self.az.set_state(pbi, COMMITTED)  # the PBI is no longer "New" once Claude works on it
         env = self.az.git_env()
         only_some = bool((job.get("meta") or {}).get("tasks"))  # the person added just some sub-tasks to an older PBI
         part, branch, parent = 1, "", "development"

@@ -103,7 +103,7 @@ def test_pbi_becomes_a_feature_branch_commit_and_a_reviewed_pr_into_development(
     assert az.prs[1]["reviewers"] == ["id-eazhumalai", "id-dhamu"]
     assert "## What and why" in az.prs[1]["desc"] and "PBI #7" in az.prs[1]["desc"]
     kinds = [k for k, *_ in events]
-    assert kinds.count("commit") == 2 and "pr" in kinds and az.states[11] == "Active"
+    assert kinds.count("commit") == 2 and "pr" in kinds and az.states[11] == "Active" and az.states[7] == "Committed"    # the PBI itself is no longer "New"
     heads = az.branches_after()
     assert heads["main"] == heads["development"]  # nothing was pushed to main or development
     assert any(b.startswith("feature/") for b in heads)
