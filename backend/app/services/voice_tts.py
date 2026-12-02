@@ -29,7 +29,7 @@ async def speak(text: str, lang: str) -> bytes:
         _cache.move_to_end(key)
         return _cache[key]
     data = b""
-    async for chunk in edge_tts.Communicate(text, VOICES[lang], rate="+5%").stream():
+    async for chunk in edge_tts.Communicate(text, VOICES[lang], rate="+10%").stream():
         if chunk["type"] == "audio":
             data += chunk["data"]
     if not data:

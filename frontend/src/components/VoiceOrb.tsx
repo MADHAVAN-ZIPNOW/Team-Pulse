@@ -146,6 +146,7 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
   }, [setPhase]);
 
   const player = useRef<HTMLAudioElement | null>(null);
+  const sayToken = useRef(0);
   const browserSpeak = useCallback((text: string) => {   // fallback: this PC's own English voice
     if (!("speechSynthesis" in window)) { speakingRef.current = false; setSpeaking(false); return; }
     const u = new SpeechSynthesisUtterance(text);
@@ -170,18 +171,35 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
     abortListening();
     speakingRef.current = true;                 // do not listen again until the sound has finished
     setSpeaking(true);
+    const my = ++sayToken.current;              // a newer sentence (or you starting to talk) cancels this one
+    // one short piece at a time: the first piece is ready and playing while the rest is still being made, so Claude starts talking almost at once
+    const pieces: string[] = [];
+    for (const part of (text.match(/[^.!?।]+[.!?।]*/g) ?? [text]).map((x) => x.trim()).filter(Boolean)) {
+      if (pieces.length && pieces[pieces.length - 1].length < 28) pieces[pieces.length - 1] += " " + part; else pieces.push(part);
+    }
+    const lang = useTa ? "ta" : "en";
+    const made = pieces.map((x) => api.autoSpeak(x, lang));
+    made.forEach((m) => m.catch(() => undefined));
     void (async () => {
       try {
-        const blob = await api.autoSpeak(text, useTa ? "ta" : "en");
-        player.current?.pause();
-        const url = URL.createObjectURL(blob);
-        const a = new Audio(url);
-        player.current = a;
-        const done = () => { URL.revokeObjectURL(url); if (player.current === a) player.current = null; speakingRef.current = false; setSpeaking(false); };
-        a.onended = done;
-        a.onerror = done;
-        await a.play();
+        for (let i = 0; i < made.length; i++) {
+          const blob = await made[i];
+          if (sayToken.current !== my) return;
+          player.current?.pause();
+          const url = URL.createObjectURL(blob);
+          const a = new Audio(url);
+          player.current = a;
+          await new Promise<void>((resolve, reject) => {
+            a.onended = () => resolve();
+            a.onpause = () => resolve();
+            a.onerror = () => reject(new Error("audio"));
+            a.play().catch(reject);
+          });
+          URL.revokeObjectURL(url);
+        }
+        if (sayToken.current === my) { player.current = null; speakingRef.current = false; setSpeaking(false); }
       } catch (e) {
+        if (sayToken.current !== my) return;
         if ((e as Error)?.name === "NotAllowedError") setNeedsTap(true);
         browserSpeak(en || text);               // the server voice is not available: this PC's own voice (English)
       }
@@ -351,6 +369,7 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
     if (!Ctor) { setPhase("error"); setMsg("This browser cannot listen. Open Team Pulse in Chrome or Edge."); return; }
     if (phaseRef.current === "listening" || phaseRef.current === "sending") return;
     if ("speechSynthesis" in window) speechSynthesis.cancel();   // Claude stops talking when you start
+    sayToken.current++;
     player.current?.pause();
     speakingRef.current = false;
     setSpeaking(false);
@@ -472,7 +491,7 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
           <Dock label="Listen by itself" on={handsFree} ring onClick={() => { const v = !handsFree; setHandsFree(v); blocked.current = false; try { localStorage.setItem("pra_voice_hf", v ? "1" : "0"); } catch { /* storage may be blocked */ } }}>
             <svg {...ICON}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" />{!handsFree && <path d="M4 4l16 16" />}</svg>
           </Dock>
-          <Dock label="Voice answers" on={!muted} onClick={() => { const m = !muted; setMuted(m); try { localStorage.setItem("pra_voice_muted", m ? "1" : "0"); } catch { /* storage may be blocked */ } if (m) { player.current?.pause(); if ("speechSynthesis" in window) speechSynthesis.cancel(); } }}>
+          <Dock label="Voice answers" on={!muted} onClick={() => { const m = !muted; setMuted(m); try { localStorage.setItem("pra_voice_muted", m ? "1" : "0"); } catch { /* storage may be blocked */ } if (m) { sayToken.current++; player.current?.pause(); if ("speechSynthesis" in window) speechSynthesis.cancel(); } }}>
             <svg {...ICON}><path d="M4 9v6h4l5 4V5L8 9H4z" />{muted ? <path d="M17 9l5 6M22 9l-5 6" /> : <path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />}</svg>
           </Dock>
           <Dock label="Test the voice" onClick={() => { setNeedsTap(false); say("Hello. I am Claude. Can you hear me? I will answer you like this.", detected.current === "ta" ? "வணக்கம். நான் Claude. என் குரல் கேட்கிறதா? இப்படித்தான் உங்களுக்குப் பதில் சொல்வேன்." : undefined); }}>
