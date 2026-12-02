@@ -90,6 +90,8 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
   const [muted, setMuted] = useState(() => { try { return localStorage.getItem("pra_voice_muted") === "1"; } catch { return false; } });
   const [heard, setHeard] = useState("");
   const [interim, setInterim] = useState("");
+  const talk = useRef<{ role: "user" | "claude"; text: string }[]>([]);   // this conversation, so Claude answers in context
+  const proposal = useRef("");                                          // what Claude proposed to do; nothing is created until you say yes
   const serverStt = useRef(false);        // the server reads speech properly (Tamil and English): then the browser's rough live guess is not shown
   const [msg, setMsg] = useState("");
   const [says, setSays] = useState<Said[]>([]);            // what Claude has said, newest last
@@ -288,11 +290,40 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
       }
       return;
     }
-    // 1) a real, fast answer: Claude replies to chat directly, or says in its own words what it will do for work (in the language you spoke)
-    let en = "", ta = "", task = true;
+    // Claude proposed something and waits: yes starts the work, no keeps the conversation going, anything else changes the proposal
+    if (proposal.current && (YES.test(text) || NO.test(text))) {
+      const what = proposal.current;
+      if (NO.test(text)) {
+        proposal.current = "";
+        talk.current.push({ role: "user", text }, { role: "claude", text: "Okay, I will not do it. Tell me what you want instead." });
+        setPhase("sent");
+        window.setTimeout(() => setPhase((p) => (p === "sent" ? "idle" : p)), 2000);
+        say("Okay, I will not do it yet. Tell me what to change, or what you want instead.", tamil ? "சரி, இப்போது செய்யவில்லை. என்ன மாற்ற வேண்டும் அல்லது என்ன வேண்டும் என்று சொல்லுங்கள்." : undefined);
+        return;
+      }
+      try {
+        const job = await api.autoCreate("auto", what, "", { voice: "1", lang: detected.current });
+        proposal.current = ""; talk.current = [];
+        onSent();
+        let on = runningRef.current;
+        if (!on) {
+          try { await api.autoSwitch(true); on = true; runningRef.current = true; onStarted?.(); } catch { /* it stays stopped: the task waits */ }
+        }
+        setPhase("sent");
+        window.setTimeout(() => setPhase((p) => (p === "sent" ? "idle" : p)), 2500);
+        say(on ? "Okay. Starting now. I will show you the plan before I change anything." : "Okay. I could not start myself, so press Start Claude.", tamil ? "சரி. இப்போது தொடங்குகிறேன்." : undefined);
+        if (on) follow(job.id);
+      } catch (e) {
+        setPhase("error");
+        setMsg(e instanceof Error ? e.message : "Could not send that.");
+      }
+      return;
+    }
+    // 1) a real, fast answer in the language you spoke: Claude chats, asks a question, or proposes the work and waits for your yes
+    let en = "", ta = "", task = true, summary = "";
     let failure: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {       // the server may be waking up: one more try before giving up
-      try { const t = await api.autoTalk(text); en = t.reply; ta = t.reply_ta ?? ""; task = t.task; failure = null; break; }
+      try { const t = await api.autoTalk(text, talk.current.slice(-8)); en = t.reply; ta = t.reply_ta ?? ""; task = t.task; summary = t.summary ?? ""; failure = null; break; }
       catch (e) {
         failure = e;
         if (e instanceof ApiError && e.status >= 400 && e.status < 500) break;     // a refusal (sign-in, limit) will not change by waiting
@@ -308,21 +339,10 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
     }
     setPhase("sent");
     window.setTimeout(() => setPhase((p) => (p === "sent" ? "idle" : p)), 2500);
-    if (!task) { say(en, tamil ? ta : undefined); return; }          // only talking: nothing is created, nothing is started
-    // 2) work: speaking is an order, so Claude starts by itself if it was stopped, and the task goes to the worker
-    try {
-      const job = await api.autoCreate("auto", text, "", { voice: "1", lang: detected.current });
-      onSent();
-      let on = runningRef.current;
-      if (!on) {
-        try { await api.autoSwitch(true); on = true; runningRef.current = true; onStarted?.(); } catch { /* it stays stopped: the task waits */ }
-      }
-      say(on ? en : `${en} I could not start myself, so press Start Claude.`, tamil ? ta : undefined);
-      if (on) follow(job.id);
-    } catch (e) {
-      setPhase("error");
-      setMsg(e instanceof Error ? e.message : "Could not send that.");
-    }
+    talk.current = [...talk.current, { role: "user" as const, text }, { role: "claude" as const, text: en }].slice(-12);
+    if (!task) { proposal.current = ""; say(en, tamil ? ta : undefined); return; }          // only talking: nothing is created, nothing is started
+    proposal.current = summary || text;                                                     // work: Claude says what it would do and waits for your yes
+    say(en, tamil ? ta : undefined);
   }, [onSent, onStarted, say, follow, setPhase]);
 
   useEffect(() => () => { window.clearTimeout(timer.current); window.clearInterval(watch.current); rec.current?.abort(); stopMeter(); if ("speechSynthesis" in window) speechSynthesis.cancel(); }, [stopMeter]);

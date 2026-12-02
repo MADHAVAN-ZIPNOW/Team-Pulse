@@ -224,7 +224,7 @@ def test_talk_answers_chat_directly_and_marks_real_work_as_a_task(tmp_path):
 
     c, claude = client('Sure: {"task": false, "reply": "I am Claude, the assistant of your team.", "reply_ta": "நான் Claude, உங்கள் குழுவின் உதவியாளர்."}')
     r = c.post("/api/automation/talk", json={"text": "what's your name"}).json()
-    assert r == {"task": False, "reply": "I am Claude, the assistant of your team.", "reply_ta": "நான் Claude, உங்கள் குழுவின் உதவியாளர்."}
+    assert r == {"task": False, "reply": "I am Claude, the assistant of your team.", "reply_ta": "நான் Claude, உங்கள் குழுவின் உதவியாளர்.", "summary": ""}
     prompt, options = claude.prompts[0]
     assert "what's your name" in prompt and options.model == "haiku" and options.tools == ["WebSearch", "WebFetch"]      # fast model; the web only, nothing on this PC
     c, _ = client('{"task": true, "reply": "I will create a login page with password reset."}')
@@ -562,3 +562,25 @@ def test_a_change_request_while_reviewing_locally_goes_back_to_claude(tmp_path):
     st.event(j["id"], "approval", "I finished the code again.", {"ask": "review"})
     assert st.get(j["id"])["approval"] == ""                                                                          # asked again: no stale answer
     assert st.approve(j["id"], False)["state"] == "cancelled"                                                         # a plain no still cancels
+
+
+def test_talk_passes_the_conversation_and_returns_a_proposal_summary(tmp_path):
+    import asyncio
+
+    app = FastAPI()
+    app.include_router(automation_routes.router)
+    seen = {}
+
+    class FakeClaude:
+        async def run_custom(self, prompt, options, timeout=0):
+            seen["prompt"] = prompt
+            return '{"task": true, "summary": "Create a tip calculator PBI in Lawyer AI", "reply": "Based on our talk, I will create the PBI. Shall I go ahead?", "reply_ta": "சரி"}'
+
+    app.state.claude = FakeClaude()
+    app.dependency_overrides[get_current_session] = lambda: SimpleNamespace(user=SimpleNamespace(email="a@x.com", name="A"))
+    c = TestClient(app)
+    r = c.post("/api/automation/talk", json={"text": "assign it to Madhavan", "history": [{"role": "user", "text": "create a tip calculator in Lawyer AI"}, {"role": "claude", "text": "Which project?"}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["task"] is True and body["summary"].startswith("Create a tip calculator") and body["reply"].startswith("Based on our talk")
+    assert "create a tip calculator in Lawyer AI" in seen["prompt"] and "Which project?" in seen["prompt"]          # the earlier talk is in the prompt

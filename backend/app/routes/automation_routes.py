@@ -36,18 +36,29 @@ TALK_SYSTEM = (
     "otherwise answer at once from what you know without searching. Answer with JSON only."
 )
 TALK_PROMPT = (
-    'The teammate said (speech recognition may have small mistakes; it may be English, Tamil or a mix):\n"{text}"\n\n'
-    'Decide: is this a request to BUILD or CHANGE something in software (a feature, a bug fix, a PBI, a repo, a project, existing tickets)?\n'
-    '- If yes: "task": true and "reply" = ONE short sentence (at most 20 words) saying in your own words what you will do. Do not repeat their sentence.\n'
+    'Our talk so far (speech recognition may have small mistakes; it may be English, Tamil or a mix):\n{history}\n'
+    'The teammate just said: "{text}"\n\n'
+    'Decide what to do. You are having a conversation; NOTHING is created until the teammate says yes to your proposal.\n'
     '- If it is a greeting, a test of the microphone, a question about you or the team, or general chat or knowledge: "task": false and "reply" = a direct, friendly answer in at most two short sentences. '
-    'If they ask your name: you are Claude, made by Anthropic, working here as the team\'s assistant. Never claim to be doing work for chat.\n'
+    'If they ask your name: you are Claude, made by Anthropic, working here as the team\'s assistant.\n'
+    '- If they want something BUILT or CHANGED in software (a feature, a bug fix, a PBI, a repo, a project, existing tickets) and you know enough: "task": true, '
+    '"summary" = the full request in clear English, using the WHOLE talk so far, with names spelled right (a PBI title and what to build; the project if they named one); '
+    'and "reply" = your proposal in at most 40 words, starting "Based on our talk, I will", naming the PBI and its main sub-tasks and saying you will then code it, '
+    'ending with "Shall I go ahead? Say yes, or tell me what to change."\n'
+    '- If you need ONE more detail to do it properly (which project, what exactly), ask that one short question: "task": false.\n'
     '"reply" is always English. "reply_ta" is the same reply in natural, spoken Tamil (Tamil script).\n'
-    'JSON only: {{"task": true or false, "reply": "...", "reply_ta": "..."}}'
+    'JSON only: {{"task": true or false, "summary": "...", "reply": "...", "reply_ta": "..."}}'
 )
+
+
+class TalkTurn(BaseModel):
+    role: str = Field(max_length=10)
+    text: str = Field(max_length=500)
 
 
 class TalkBody(BaseModel):
     text: str = Field(min_length=1, max_length=800)
+    history: list[TalkTurn] = Field(default_factory=list, max_length=12)     # what was said before in this conversation
 
 
 class JobBody(BaseModel):
@@ -192,16 +203,16 @@ async def talk(request: Request, body: TalkBody) -> dict[str, Any]:
         scratch.mkdir(exist_ok=True)
         options = ClaudeAgentOptions(
             model="haiku", cwd=str(scratch), permission_mode="dontAsk", strict_mcp_config=True, setting_sources=[], system_prompt=TALK_SYSTEM,
-            tools=["WebSearch", "WebFetch"], allowed_tools=["WebSearch", "WebFetch"], max_turns=6, env={"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""},   # the web only: it can look things up, nothing on this PC
+            tools=["WebSearch", "WebFetch"], allowed_tools=["WebSearch", "WebFetch"], max_turns=4, env={"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""},   # the web only: it can look things up, nothing on this PC
             disallowed_tools=["Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit", "Task", "TodoWrite"],
         )
-        answer = await claude.run_custom(TALK_PROMPT.format(text=body.text.replace('"', "'")), options, timeout=50)
+        answer = await claude.run_custom(TALK_PROMPT.format(text=body.text.replace('"', "'"), history="\n".join(f"{'Teammate' if t.role == 'user' else 'Claude'}: {t.text}".replace('"', "'") for t in body.history[-10:]) or "(this is the start)"), options, timeout=50)
         m = re.search(r"\{.*\}", answer, re.S)
         data = json.loads(m.group(0)) if m else {}
         reply = str(data.get("reply") or "").strip()[:400]
         if not reply:
             return fallback
-        return {"task": bool(data.get("task")), "reply": reply, "reply_ta": str(data.get("reply_ta") or "").strip()[:400]}
+        return {"task": bool(data.get("task")), "reply": reply, "reply_ta": str(data.get("reply_ta") or "").strip()[:400], "summary": str(data.get("summary") or "").strip()[:800]}
     except Exception:  # noqa: BLE001 - a slow or failing answer must never block the person
         logging.getLogger("pr_assistant.automation").warning("Could not answer the spoken request", exc_info=True)
         return fallback

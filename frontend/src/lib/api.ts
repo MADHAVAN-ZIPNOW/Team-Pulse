@@ -231,8 +231,8 @@ export const api = {
     request<{ id: string }>("/api/radar/control/kinds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   radarKindDelete: (id: string) => request<void>(`/api/radar/control/kinds/${encodeURIComponent(id)}`, { method: "DELETE" }),
   radarRun: () => request<{ status: string }>("/api/radar/control/run", { method: "POST" }),
-  autoTalk: (text: string) =>
-    request<{ task: boolean; reply: string; reply_ta?: string }>("/api/automation/talk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }),
+  autoTalk: (text: string, history: { role: "user" | "claude"; text: string }[] = []) =>
+    request<{ task: boolean; reply: string; reply_ta?: string; summary?: string }>("/api/automation/talk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, history }) }),
   autoSpeak: async (text: string, lang: "ta" | "en"): Promise<Blob> => {
     const res = await fetch("/api/automation/speak", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, lang }) });
     if (!res.ok) throw new ApiError("Could not make the voice.", res.status);
