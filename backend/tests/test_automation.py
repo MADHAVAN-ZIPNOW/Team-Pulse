@@ -344,6 +344,7 @@ def test_a_whisper_loop_is_thrown_away_and_a_single_repeat_is_collapsed():
 def test_whisper_is_off_on_render_and_can_be_forced(monkeypatch):
     from app.services import voice_stt
 
+    monkeypatch.setenv("VOICE_GROQ", "0")                        # this test is about the local Whisper only
     monkeypatch.delenv("VOICE_STT", raising=False)
     monkeypatch.delenv("RENDER", raising=False)
     assert voice_stt.enabled() is True                          # a PC
