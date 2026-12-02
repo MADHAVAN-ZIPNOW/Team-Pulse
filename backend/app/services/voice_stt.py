@@ -97,6 +97,8 @@ def _load(name: str = "") -> Any:
 
 def warm() -> None:
     """Loads (and, the first time, downloads) the models so that the first spoken request is fast."""
+    if not enabled():          # Render's free server: Groq reads the speech, the local models are never loaded
+        return
     with _lock:
         _load(FAST)
         if ACCURATE != FAST:
