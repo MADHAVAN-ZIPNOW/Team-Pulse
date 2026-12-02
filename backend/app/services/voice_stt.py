@@ -36,7 +36,45 @@ def enabled() -> bool:
     return not os.getenv("RENDER")
 
 
+# Groq's free Whisper (large): much better Tamil and English than the small models, and it needs no memory here, so it also works on Render's free server.
+# The hint is only a list of the team's words, so that names and tickets are spelled right.
+GROQ_HINT = ("PBI, sub-task, repo, pull request, localhost, Lawyer AI, WeCare4U, Team Pulse, Azure DevOps, Azure, GitHub, Render, Claude, "
+             "Madhavan, Ezhumalai, Dhamu, assign, calculator, deploy, branch, sprint, backlog, login page, dashboard")
+
+
+def _groq_key() -> str:
+    from . import speech_groq
+
+    return "" if os.getenv("VOICE_GROQ", "").strip().lower() in ("0", "false", "no") else speech_groq.api_key()
+
+
+def groq_transcribe(path: str) -> dict[str, Any]:
+    """The words in a short recording, by Groq's Whisper large (free). The language is detected by Whisper itself ("ta" or "en")."""
+    import httpx
+
+    key = _groq_key()
+    if not key:
+        raise RuntimeError("no Groq key")
+    model = os.getenv("VOICE_GROQ_MODEL", "whisper-large-v3").strip() or "whisper-large-v3"
+    with open(path, "rb") as f:
+        audio = f.read()
+    res = httpx.post("https://api.groq.com/openai/v1/audio/transcriptions", headers={"Authorization": f"Bearer {key}"},
+                     data={"model": model, "response_format": "verbose_json", "temperature": "0", "prompt": GROQ_HINT},
+                     files={"file": (os.path.basename(path), audio, "audio/webm")}, timeout=30)
+    if res.status_code != 200:
+        raise RuntimeError(f"Groq said {res.status_code}")
+    body = res.json()
+    segs = [x for x in (body.get("segments") or []) if float(x.get("no_speech_prob", 0)) < 0.7 and float(x.get("compression_ratio", 0)) < 2.4]
+    text = _clean(" ".join(str(x.get("text", "")).strip() for x in segs).strip() if segs else str(body.get("text", "")).strip())
+    if _echoes_hint(text) or text.lower().strip(" .") in ("thank you", "thanks for watching", "you"):   # what Whisper invents from silence
+        text = ""
+    lang = str(body.get("language", "")).lower()
+    return {"text": text, "language": "ta" if lang in ("ta", "tamil") else "en"}
+
+
 def available() -> bool:
+    if _groq_key():
+        return True
     if not enabled():
         return False
     try:
@@ -116,6 +154,13 @@ def _best(model: Any, path: str) -> tuple[str, float, str]:
 
 def transcribe_file(path: str) -> dict[str, Any]:
     """The words in an audio file and the language ("ta" or "en"). {"text": ""} when nobody spoke."""
+    if _groq_key():
+        try:
+            return groq_transcribe(path)
+        except Exception:  # noqa: BLE001 - Groq is busy or unreachable: the Whisper on this PC (if any) reads it instead
+            logger.warning("Groq could not read the recording", exc_info=True)
+            if not enabled():
+                raise
     with _lock:
         text, quality, lang = _best(_load(FAST), path)
         if ACCURATE != FAST and text and (lang == "ta" or quality < UNSURE):   # Tamil, or unsure: read it again with the accurate model

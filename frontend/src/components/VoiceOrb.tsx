@@ -90,6 +90,7 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
   const [muted, setMuted] = useState(() => { try { return localStorage.getItem("pra_voice_muted") === "1"; } catch { return false; } });
   const [heard, setHeard] = useState("");
   const [interim, setInterim] = useState("");
+  const serverStt = useRef(false);        // the server reads speech properly (Tamil and English): then the browser's rough live guess is not shown
   const [msg, setMsg] = useState("");
   const [says, setSays] = useState<Said[]>([]);            // what Claude has said, newest last
   const [speaking, setSpeaking] = useState(false);
@@ -373,11 +374,12 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
       setPhase("sending");
       void (async () => {
         let text = "";
+        let answered = false;
         try {
           const blob = await clip.current;
-          if (blob && blob.size > 2000) { const r2 = await api.autoTranscribe(blob); text = (r2.text || "").trim(); detected.current = r2.language === "ta" ? "ta" : "en"; try { localStorage.setItem("pra_voice_last", detected.current); } catch { /* storage may be blocked */ } }
+          if (blob && blob.size > 2000) { const r2 = await api.autoTranscribe(blob); answered = true; serverStt.current = true; text = (r2.text || "").trim(); detected.current = r2.language === "ta" ? "ta" : "en"; try { localStorage.setItem("pra_voice_last", detected.current); } catch { /* storage may be blocked */ } }
         } catch { /* the speech reader is not available: use what the browser heard */ }
-        if (!text) text = browserText;
+        if (!text && !answered) text = browserText;      // only when the speech reader was not available; if it answered "nothing", nothing was said
         text = text.slice(0, 500);
         setStage("thinking");
         if (text.length >= 3) {
@@ -466,7 +468,8 @@ export function VoiceOrb({ onSent, onStarted, running, pending = null, active = 
         {sub && <div className="text-sm" style={{ color: "#20808D" }}>{sub}</div>}
       </div>
       <div className="min-h-[1.75rem] max-w-2xl text-center text-base leading-snug text-slate-200">
-        {(phase === "listening" || phase === "sending") && <>{heard}<span className="text-slate-500"> {interim}</span></>}
+        {phase === "listening" && serverStt.current && <span className="text-slate-500">Listening… your words appear when you stop.</span>}
+        {!serverStt.current && (phase === "listening" || phase === "sending") && <>{heard}<span className="text-slate-500"> {interim}</span></>}
       </div>
       {says.length > 0 && (() => {          // ONE box: what you just said, and Claude's answer to it
         const lastClaude = [...says].reverse().find((t) => t.who === "claude");
