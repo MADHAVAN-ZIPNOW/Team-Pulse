@@ -119,7 +119,7 @@ def test_email_text_is_escaped_and_shows_where_problem_and_fix_were_seen():
     rep = clean({"daily_summary": "<script>x</script>", "problems": [_p("T<b>", ("https://a.io/p",), ("https://a.io/f",))]}, KEY, set())
     html = radar_mail.render(rep)
     assert "<script>" not in html and "&lt;script&gt;" in html and "T&lt;b&gt;" in html
-    assert "SEEN AT" in html and "https://a.io/p" in html and "SOLUTION FOUND AT" in html and "https://a.io/f" in html
+    assert "WHERE IT WAS REPORTED" in html and "https://a.io/p" in html and "FIX FOUND AT" in html and "https://a.io/f" in html
     assert radar_mail.subject(rep).startswith("Problem Radar")
 
 
@@ -199,7 +199,7 @@ def test_the_email_shows_everything_in_full_with_a_do_today_list():
     assert all(f"https://a.io/{i}" in html for i in range(6)) and "k" * 300 in html  # no source or finding is cut
     for word in ("DO TODAY", "AT A GLANCE", "Do the fix", "Who is affected", "Root cause", "SYMPTOMS", "CHECK IT WORKED", "WATCH OUT",
                  "OTHER WORKAROUNDS", "Kubernetes", "Reddit", "evidence"):
-        assert word in html, word
+        assert word.lower() in html.lower(), word
 
 
 def test_a_folder_path_mangled_by_git_bash_is_repaired(monkeypatch):

@@ -433,15 +433,17 @@ class RadarService:
             return ""
         return (
             "\nIMPORTANT, THIS OVERRIDES EVERYTHING BELOW ABOUT TECHNOLOGY: the team has uploaded its own watch list (see \"THE TEAM'S OWN WATCH LIST\" below). "
-            "This report is ONLY about those kinds of problem: real incidents that hurt real people, from news and public posts around the world. "
+            "This report is ONLY about real-world problems in the SPIRIT of those examples: real incidents that hurt real people, from news and public posts around "
+            "the world. The examples are only a reference: cover many DIFFERENT kinds of problem (see the variety rule below), not copies of the example. "
             "Do NOT include any technology, software, cloud or developer problem, do not use the technology domains, and ignore the technology mission and "
-            "search ideas below. Every card is a real-world problem of the watch list's kinds, with the people hurt and a buildable app idea.\n"
+            "search ideas below. Every card is a real-world problem with the people hurt and a buildable app idea.\n"
         )
 
     def count_rule(self) -> str:
         if self.control and self.control.kinds():
-            return ("8-14 real-world problems, ALL of the kinds in the team's watch list (different incidents, different countries, every one with the people hurt and "
-                    "an app idea, one of them the \"On this day\" card if it fits the watch list), and NO technology problems at all")
+            return ("8-14 real-world problems in the spirit of the team's examples but from MANY DIFFERENT areas (at most 2 cards of the same type of incident, at least 6 "
+                    "different areas, at least 5 different countries, every one with the people hurt and an app idea, one of them the \"On this day\" card), and NO "
+                    "technology problems at all")
         return ("3-6 strong technology problems, PLUS at least 5 and up to 8 real-world and human problems from the REAL-WORLD section below (including the \"On this day\" one), "
                 "so 8-14 cards in all, and the email always has at least 5 problems with an app idea")
 
@@ -455,7 +457,7 @@ class RadarService:
             "Every report MUST contain AT LEAST 5 cards about real-world problems that hurt real people (accidents, fires, disasters, disease, crime and "
             "scams, food and water safety, farming and animal losses, road and workplace safety, shortages, outages, pollution, fraud and so on), taken from "
             "news sites, newspapers and public posts anywhere in the world, from the last days (older only if no recent one exists). Spread them over "
-            "different countries and different kinds of harm. Every one of these cards must say exactly what happened, where and when, who was hurt and how, and "
+            "different countries and different kinds of harm; no more than 2 cards about the same type of incident. Every one of these cards must say exactly what happened, where and when, who was hurt and how, and "
             "must give a concrete, buildable app idea in \"app_idea\" (a name, who uses it, 4-6 key features, how it gets its data), never left empty. "
             "Use problem_type \"real_world\", put the news link in problem_sources, and set \"domain\" to a short name for the kind of problem.\n"
             f"ON THIS DAY: today is {day}. ONE of those cards MUST be a major human-made or natural tragedy that happened on {day} in a past year (for example "
@@ -480,11 +482,17 @@ class RadarService:
             "Besides technology, find real-world and human problems of the kinds below: things that really happen to people, farms, shops, offices and towns, "
             "reported by local and national news sites, newspapers, Facebook, X, YouTube and Instagram pages, Reddit, forums and community groups. "
             "The kinds are listed newest first: the newest upload gets the most cards, and older ones keep getting some until the team deletes them. "
-            "The team's example under each kind is only ONE SAMPLE of a wider kind: do not look for that same event or only that place. Search the WHOLE WORLD "
-            "(India, the rest of Asia, Africa, Europe, the Americas, Australia) for DIFFERENT real incidents of the same kind, and for related ones (the same "
-            "cause, victims or business, in other settings), so the cards cover many countries and many situations. For each kind find as many different "
-            "recent incidents as you honestly can (aim for 3 or more per kind), and give a card to each one. "
-            "At least half of the cards must be about these kinds, whenever real recent ones exist. Each such card must say which people were hurt and how, and "
+            "THE TEAM'S EXAMPLE IS ONLY A REFERENCE FOR THE SPIRIT, NOT THE TOPIC TO REPEAT. Work out the spirit of each example: ordinary people (farmers, workers, "
+            "families, small shops, drivers, patients, students) who lose money, health, safety or their livelihood to something that a mobile or web app could "
+            "warn about, prevent, track or help with. Then find real recent problems of that spirit in MANY DIFFERENT AREAS, and cover them widely. Think of "
+            "areas such as: other farm and livestock problems (animal disease, drought, pest attacks, crop price crashes, spoiled harvests), other fires and "
+            "explosions, floods, landslides and storms, heat waves, road, rail, boat and air accidents, workplace and factory accidents, industrial and gas leaks, "
+            "food poisoning and unsafe food or water or medicine, hospital and health shortages, scams and fraud that cheat poor people, power or water outages, "
+            "pollution, missing or lost children and elders, crime against women, student and exam problems, delivery and gig-worker problems. "
+            "VARIETY RULE (strict): at most 2 cards may be about the same type of incident or the same industry (for example no more than 2 poultry or farm "
+            "fires in the whole report), and the cards together must cover at least 6 different areas and at least 5 different countries. Never fill the report "
+            "with look-alikes of the example. Search the WHOLE WORLD (India, the rest of Asia, Africa, Europe, the Americas, Australia). "
+            "At least half of the cards must be in the spirit of these examples, whenever real recent ones exist. Each such card must say which people were hurt and how, and "
             "must give a concrete, buildable app idea in \"app_idea\" (name, users, key features), never left empty. These cards are for people who want to "
             "build apps, not only for software engineers: plain words, real people, real losses.\n" + "\n".join(lines) + "\n"
             "For each such problem say exactly what happened, where (town, district, country) and when, how many people or how much money it affected if the "

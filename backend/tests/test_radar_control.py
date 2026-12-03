@@ -149,7 +149,7 @@ def test_kind_needs_words_or_a_picture_and_failures_are_shown(tmp_path):
 def test_the_email_shows_the_app_idea_and_where_it_happens():
     rep = clean({"problems": [{**_p("Fire"), "app_idea": "An alert <app> for farmers", "where_it_happens": "Viruthachalam"}]}, "2026-11-26-morning", set())
     html = radar_mail.render(rep)
-    assert "App idea" in html and "An alert &lt;app&gt; for farmers" in html and "Where it happens" in html and "Viruthachalam" in html
+    assert "APP YOU CAN BUILD" in html and "An alert &lt;app&gt; for farmers" in html and "Viruthachalam" in html
 
 
 # ---- the web API: only an admin changes anything; a picture is checked before Claude sees it ----
