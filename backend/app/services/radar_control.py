@@ -103,7 +103,7 @@ class RadarControl:
         self._save(d)
         return d
 
-    def add_kind(self, name: str, note: str, pattern: str, where: str = "", app: str = "", has_image: bool = False) -> dict[str, Any]:
+    def add_kind(self, name: str, note: str, pattern: str, where: str = "", app: str = "", has_image: bool = False, extra: dict[str, str] | None = None) -> dict[str, Any]:
         d = dict(self.data())
         if len(d["kinds"]) >= MAX_KINDS:
             raise ValueError(f"You can keep up to {MAX_KINDS} kinds of problem. Delete one first.")
@@ -111,6 +111,8 @@ class RadarControl:
             "id": uuid.uuid4().hex[:10], "name": name.strip()[:80] or "Problem kind", "note": note.strip()[:1500], "pattern": pattern.strip()[:1500],
             "where": where.strip()[:300], "app": app.strip()[:300], "image": has_image, "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+        for key in ("incident", "affected", "app_plan"):
+            kind[key] = ((extra or {}).get(key) or "").strip()[:1200]
         d["kinds"] = [*d["kinds"], kind]
         self._save(d)
         return kind

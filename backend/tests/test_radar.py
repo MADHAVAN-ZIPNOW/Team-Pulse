@@ -32,10 +32,10 @@ def test_problem_and_solution_sources_stay_separate_and_old_sources_still_work()
 
 
 def test_repeats_are_dropped_and_size_is_capped():
-    raw = {"problems": [_p("Seen Before!")] + [_p(f"P{i}") for i in range(12)]}
+    raw = {"problems": [_p("Seen Before!")] + [_p(f"P{i}") for i in range(20)]}
     out = clean(raw, KEY, {"seen before"})
     assert all(p["title"] != "Seen Before!" for p in out["problems"])
-    assert len(out["problems"]) == 8 and [p["rank"] for p in out["problems"]] == list(range(1, 9))
+    assert len(out["problems"]) == 14 and [p["rank"] for p in out["problems"]] == list(range(1, 15))
 
 
 def test_parse_finds_json_in_text_and_rejects_junk():

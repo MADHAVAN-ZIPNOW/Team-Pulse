@@ -118,7 +118,7 @@ export interface RadarStatus {
   running: boolean; startedAt: string | null; error: string; timezone: string; watchlist: string; currentKey: string; hasCurrent: boolean; nextRun: string;
   domains: string[]; schedule: { slot: string; hour: number }[]; keys: { key: string; date: string; slot: string }[]; email: { on: boolean; to: string[] };
 }
-export interface RadarKind { id: string; name: string; note: string; pattern: string; where: string; app: string; image: boolean; added: string }
+export interface RadarKind { id: string; name: string; note: string; pattern: string; where: string; app: string; image: boolean; added: string; incident?: string; affected?: string; app_plan?: string }
 export interface RadarControlState {
   isAdmin: boolean; hours: number[]; mailOn: boolean; mailTo: string[]; language: string; mailReady: boolean; kinds: RadarKind[];
   jobs: { id: string; status: "running" | "done" | "error"; name: string; error: string }[]; timezone: string; storage: string; nextRun: string; missed: string[]; running: boolean;

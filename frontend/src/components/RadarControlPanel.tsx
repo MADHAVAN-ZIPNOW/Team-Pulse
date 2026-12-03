@@ -207,7 +207,10 @@ export function RadarControlPanel({ onClose }: { onClose: () => void }) {
                           <p className="font-semibold text-slate-100">{k.name}{k.image ? <span className="ml-2 text-[11px] font-normal text-slate-500">from a picture</span> : null}</p>
                           <p className="mt-1 text-[13px] leading-snug text-slate-300">{k.pattern}</p>
                           {k.where && <p className="mt-1 text-[12px] text-slate-400"><b>Found in:</b> {k.where}</p>}
+                          {k.incident && <p className="mt-1 text-[12px] text-slate-300"><b>What the example shows:</b> {k.incident}</p>}
+                          {k.affected && <p className="mt-0.5 text-[12px] text-slate-300"><b>People affected:</b> {k.affected}</p>}
                           {k.app && <p className="mt-0.5 text-[12px] text-slate-400"><b>App angle:</b> {k.app}</p>}
+                          {k.app_plan && <p className="mt-1 rounded bg-slate-950 p-2 text-[12px] text-emerald-300"><b>💡 App you can build:</b> {k.app_plan}</p>}
                         </div>
                         {admin && <button onClick={() => remove(k.id)} className="shrink-0 rounded border border-slate-700 px-2 py-1 text-[12px] text-slate-300 hover:bg-slate-950">Delete</button>}
                       </div>

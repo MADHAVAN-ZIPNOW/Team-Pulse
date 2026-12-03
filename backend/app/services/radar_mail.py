@@ -201,6 +201,20 @@ def render(report: dict[str, Any], page_url: str = "") -> str:
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{todo_rows}</table></td></tr>'
         if todo_rows else ""
     )
+    ideas = [p for p in problems if p.get("app_idea")]
+    idea_rows = "".join(
+        f'<tr><td width="26" valign="top" style="font-size:16px;line-height:22px">&#128161;</td>'
+        f'<td style="padding:2px 0 9px;font-size:14px;line-height:1.5;color:#1d2939"><b>{_e(p.get("title"))}</b>'
+        + (f'<br><span style="color:#667085;font-size:12px">{_e(p.get("where_it_happens"))}</span>' if p.get("where_it_happens") else "")
+        + f'<br><span style="color:#175c3a">{_e(p.get("app_idea"))}</span></td></tr>'
+        for p in ideas
+    )
+    app_ideas = (
+        '<tr><td style="background:#ecfdf3;padding:16px 24px;border-bottom:1px solid #abefc6">'
+        f'<div style="font-size:12px;font-weight:800;letter-spacing:.8px;color:#067647;margin-bottom:8px">APP IDEAS YOU CAN BUILD ({len(ideas)})</div>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{idea_rows}</table></td></tr>'
+        if idea_rows else ""
+    )
     rows = []
     for p in problems:
         fg, bg, name = _sev(p)
@@ -221,6 +235,7 @@ def render(report: dict[str, Any], page_url: str = "") -> str:
         f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:14px"><tr>{stats}</tr></table>{bar}</td></tr>',
         f'<tr><td style="background:#ffffff;padding:18px 24px;border-bottom:1px solid #eaecf0;font-size:15px;line-height:1.6;color:#1d2939">{_e(report.get("daily_summary")) or "No summary for this run."}</td></tr>',
         todo,
+        app_ideas,
         '<tr><td style="background:#f8fafc;padding:18px 20px 4px">',
     ]
     if problems:
