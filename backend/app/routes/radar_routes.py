@@ -176,6 +176,21 @@ async def run_now(
     return {"status": "started"}
 
 
+@router.post("/control/test-mail", dependencies=[Depends(require_same_origin)])
+async def test_mail(
+    request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]
+) -> dict[str, Any]:
+    """Sends a TEST e-mail right now (no research, a few seconds): the latest saved report plus the uploaded watch list."""
+    _admin(session, settings)
+    try:
+        sent = await _svc(request).send_test_mail()
+    except ClaudeCodeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - Microsoft's reason (for example Mail.Send not approved) is shown to the admin
+        raise HTTPException(status_code=502, detail=str(exc)[:300] or "The test e-mail could not be sent.") from exc
+    return {"sentTo": sent}
+
+
 @router.get("/{key}")
 async def one_report(request: Request, key: str) -> dict[str, Any]:
     report = _svc(request).get(key)

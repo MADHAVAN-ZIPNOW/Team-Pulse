@@ -230,6 +230,7 @@ export const api = {
   radarKindAdd: (body: { name: string; text: string; image_b64: string; mime: string }) =>
     request<{ id: string }>("/api/radar/control/kinds", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   radarKindDelete: (id: string) => request<void>(`/api/radar/control/kinds/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  radarTestMail: () => request<{ sentTo: number }>("/api/radar/control/test-mail", { method: "POST" }),
   radarRun: () => request<{ status: string }>("/api/radar/control/run", { method: "POST" }),
   autoTalk: (text: string, history: { role: "user" | "claude"; text: string }[] = []) =>
     request<{ task: boolean; reply: string; reply_ta?: string; summary?: string }>("/api/automation/talk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, history }) }),

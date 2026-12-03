@@ -101,6 +101,11 @@ export function RadarControlPanel({ onClose }: { onClose: () => void }) {
     try { await api.radarRun(); setNote("Started. The report appears on the page and is e-mailed in a few minutes."); } catch (e) { setErr(e instanceof Error ? e.message : "Could not start."); }
   };
 
+  const testMail = async () => {
+    setErr(null); setNote("Sending the test e-mail…");
+    try { const r = await api.radarTestMail(); setNote(`Test e-mail sent to ${r.sentTo} ${r.sentTo === 1 ? "person" : "people"}. Check the inbox (and Junk) in a minute.`); } catch (e) { setNote(null); setErr(e instanceof Error ? e.message : "Could not send."); }
+  };
+
   const setHour = (i: number, v: number) => { setHours(hours.map((h, j) => (j === i ? v : h))); setDirty(true); };
   const ordered = hours[0] < hours[1] && hours[1] < hours[2];
   const running = (c?.jobs ?? []).filter((j) => j.status === "running");
@@ -167,6 +172,7 @@ export function RadarControlPanel({ onClose }: { onClose: () => void }) {
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button onClick={save} disabled={!admin || !dirty || !ordered || busy} className={btn}>{busy ? "Saving…" : "Save"}</button>
                   <button onClick={runNow} disabled={!admin || c.running} className={btnGhost}>{c.running ? "Running now…" : "Run now and e-mail"}</button>
+                  <button onClick={testMail} disabled={!admin} className={btnGhost}>Send test e-mail now</button>
                   <span className="text-[12px] text-slate-500">Next automatic run: {c.nextRun}</span>
                 </div>
               </section>

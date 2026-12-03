@@ -23,6 +23,7 @@ from claude_agent_sdk import ClaudeAgentOptions
 
 from ..claude.claude_code_service import ClaudeCodeError, ClaudeCodeService
 from .radar_control import RadarControl
+from .radar_mail import render as render_mail, subject as mail_subject
 from .radar_store import make_store
 
 logger = logging.getLogger("pr_assistant.radar")
@@ -578,6 +579,31 @@ class RadarService:
         if force or self._now() >= self.slot_start(key):  # researched ahead of time: the e-mail waits for the set time
             await self.send_mail(report)
         return report
+
+    async def send_test_mail(self) -> int:
+        """Sends a quick TEST e-mail right now, without any research: the latest saved report (or a plain sample card) with the team's current
+        watch list on top. Nothing is saved or marked as sent. Returns how many people got it."""
+        if not self._mail_ready():
+            raise ClaudeCodeError("E-mail is not ready: switch it on, add at least one recipient, and make sure the server has the mailbox and Mail.Send approved.")
+        latest = self.latest()
+        report = dict(latest) if latest else {
+            "key": self.current_key(), "slot": self.current_key()[11:], "report_date": self._now().strftime("%Y-%m-%d"),
+            "daily_summary": "This is a TEST e-mail to check delivery and layout. No research was done.",
+            "problems": [{
+                "rank": 1, "title": "TEST card: this is how a problem looks", "severity": "medium", "domain": "test",
+                "problem_summary": "A sample card, not real news. Real reports have real incidents with links.", "people_asked": "", "community_answer": "",
+                "recommended_action": {"summary": "Nothing to do: this only checks the e-mail.", "steps": []},
+                "app_idea": "Sample app idea: name, who uses it, key features.", "problem_sources": [], "solution_sources": [],
+            }],
+        }
+        report["watch"] = [
+            {f: str(k.get(f) or "") for f in ("name", "incident", "affected", "app_plan", "pattern", "app")} | {"image": bool(k.get("image"))}
+            for k in (reversed(self.control.kinds()) if self.control else [])
+        ]
+        report["daily_summary"] = "TEST E-MAIL (the cards below are from the latest saved report). " + str(report.get("daily_summary") or "")
+        recipients = list(self.mailer.recipients)  # type: ignore[union-attr]
+        await self.mailer.send_message("TEST · " + mail_subject(report), render_mail(report, getattr(self.mailer, "page_url", "")), recipients)  # type: ignore[union-attr]
+        return len(recipients)
 
     async def send_mail(self, report: dict[str, Any]) -> None:
         """Emails a saved report once. A failure is remembered on the report and retried later (research is not redone)."""
