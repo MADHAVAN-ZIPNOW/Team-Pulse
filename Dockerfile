@@ -9,7 +9,7 @@ RUN npm run build
 FROM node:22-slim
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv git ca-certificates ffmpeg \
+ && apt-get install -y --no-install-recommends python3 python3-venv git ca-certificates ffmpeg tzdata \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g @anthropic-ai/claude-code \
  && python3 -m venv /opt/venv

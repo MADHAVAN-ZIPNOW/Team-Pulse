@@ -32,7 +32,8 @@ PLATFORM = {
     "forum": ("Forum", "#6941c6"),
 }
 FONT = "Segoe UI,Helvetica,Arial,sans-serif"
-NO_PAGE = '<div style="color:#98a2b3;font-size:12px;font-style:italic">no page was recorded</div>'
+PIC = ' <span style="font-size:11px;font-weight:400;color:#98a2b3">from a picture</span>'
+NO_PAGE ='<div style="color:#98a2b3;font-size:12px;font-style:italic">no page was recorded</div>'
 OWN_FIX = '<div style="color:#98a2b3;font-size:12px;font-style:italic">Claude’s own suggestion: test it before production use.</div>'
 
 
@@ -201,6 +202,25 @@ def render(report: dict[str, Any], page_url: str = "") -> str:
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{todo_rows}</table></td></tr>'
         if todo_rows else ""
     )
+    watch = [w for w in (report.get("watch") or []) if isinstance(w, dict) and w.get("name")]
+
+    def _line(label: str, text: Any) -> str:
+        return f'<div style="margin-top:4px;font-size:13px;line-height:1.5;color:#344054"><b style="color:#101828">{label}:</b> {_e(text)}</div>' if text else ""
+
+    uploaded_rows = "".join(
+        '<div style="margin:0 0 10px;padding:10px 12px;background:#ffffff;border:1px solid #fedf89;border-radius:8px">'
+        f'<div style="font-size:15px;font-weight:700;color:#101828">{_e(w.get("name"))}{PIC if w.get("image") else ""}</div>'
+        f'{_line("What the example shows", w.get("incident") or w.get("pattern"))}{_line("People affected", w.get("affected"))}'
+        + (f'<div style="margin-top:6px;padding:7px 10px;background:#ecfdf3;border-radius:6px;font-size:13px;line-height:1.5;color:#067647"><b>&#128161; App you can build:</b> {_e(w.get("app_plan") or w.get("app"))}</div>' if (w.get("app_plan") or w.get("app")) else "")
+        + "</div>"
+        for w in watch
+    )
+    uploaded = (
+        '<tr><td style="background:#fffaeb;padding:16px 24px;border-bottom:1px solid #fedf89">'
+        '<div style="font-size:12px;font-weight:800;letter-spacing:.8px;color:#b54708;margin-bottom:8px">WHAT YOU UPLOADED, AND WHAT THIS REPORT FOLLOWS</div>'
+        f"{uploaded_rows}</td></tr>"
+        if uploaded_rows else ""
+    )
     ideas = [p for p in problems if p.get("app_idea")]
     idea_rows = "".join(
         f'<tr><td width="26" valign="top" style="font-size:16px;line-height:22px">&#128161;</td>'
@@ -234,6 +254,7 @@ def render(report: dict[str, Any], page_url: str = "") -> str:
         f'<div style="font-size:26px;font-weight:800;color:#ffffff;margin-top:4px">{_e(report.get("report_date"))}</div>'
         f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:14px"><tr>{stats}</tr></table>{bar}</td></tr>',
         f'<tr><td style="background:#ffffff;padding:18px 24px;border-bottom:1px solid #eaecf0;font-size:15px;line-height:1.6;color:#1d2939">{_e(report.get("daily_summary")) or "No summary for this run."}</td></tr>',
+        uploaded,
         todo,
         app_ideas,
         '<tr><td style="background:#f8fafc;padding:18px 20px 4px">',

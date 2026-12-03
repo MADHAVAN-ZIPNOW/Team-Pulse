@@ -110,7 +110,7 @@ You run three times a day, with nobody asking you anything. This is the {slot} r
 
 Your job is to find important, recent, real-world technology problems AND their practical solutions from across the internet, and say exactly
 where you saw each problem and where you found each solution.
-
+{only}
 COVER MANY DOMAINS, not one stack. Domains: {domains}.
 Aim for a broad mix: take at least one real problem from as many of these domains as have one. For THIS run, spend most of your searches on:
 {focus}
@@ -180,7 +180,7 @@ WRITING STYLE (this is read in an email on a phone, so NO big paragraphs):
 - "root_cause" and "affected_versions_or_services": one short line each. "key_finding" on a source: one sentence.
 - Plain words, no jargon dumps, no repeating the title. Short and specific beats long and complete.
 
-QUALITY RULES: 3-6 strong technology problems, PLUS at least 5 and up to 8 real-world and human problems from the REAL-WORLD section above (including the "On this day" one and any from the team's watch list), so 8-14 cards in all, and the email always has at least 5 problems with an app idea; no generic advice; one card per underlying issue; every card answers: What is the problem? Who is affected?
+QUALITY RULES: {count_rule}; no generic advice; one card per underlying issue; every card answers: What is the problem? Who is affected?
 Why now? What is the fix? Where did you see the problem? Where did you find the fix? Clear, concise language for a software engineer.
 If no meaningful problems are found, return an honest report with an empty problems array and explain the research gaps in daily_summary."""
 
@@ -426,9 +426,27 @@ class RadarService:
     def language_rule(self) -> str:
         return LANGUAGE_RULES.get(self.control.language() if self.control else "English", LANGUAGE_RULES["English"])
 
+    def only_block(self) -> str:
+        """With a watch list the whole report is about it: no technology cards at all."""
+        if not (self.control and self.control.kinds()):
+            return ""
+        return (
+            "\nIMPORTANT, THIS OVERRIDES EVERYTHING BELOW ABOUT TECHNOLOGY: the team has uploaded its own watch list (see \"THE TEAM'S OWN WATCH LIST\" below). "
+            "This report is ONLY about those kinds of problem: real incidents that hurt real people, from news and public posts around the world. "
+            "Do NOT include any technology, software, cloud or developer problem, do not use the technology domains, and ignore the technology mission and "
+            "search ideas below. Every card is a real-world problem of the watch list's kinds, with the people hurt and a buildable app idea.\n"
+        )
+
+    def count_rule(self) -> str:
+        if self.control and self.control.kinds():
+            return ("8-14 real-world problems, ALL of the kinds in the team's watch list (different incidents, different countries, every one with the people hurt and "
+                    "an app idea, one of them the \"On this day\" card if it fits the watch list), and NO technology problems at all")
+        return ("3-6 strong technology problems, PLUS at least 5 and up to 8 real-world and human problems from the REAL-WORLD section below (including the \"On this day\" one), "
+                "so 8-14 cards in all, and the email always has at least 5 problems with an app idea")
+
     def custom_block(self) -> str:
         """The team's own kinds of problem (set on the page): human and real-world ones as well as technical."""
-        kinds = self.control.kinds() if self.control else []
+        kinds = list(reversed(self.control.kinds())) if self.control else []  # newest upload first: it gets the most cards
         now = self._now()
         day = f"{now.day} {now.strftime('%B')}"
         daily = (
@@ -460,6 +478,7 @@ class RadarService:
             "THE TEAM'S OWN WATCH LIST (set by the team on the radar page; as important as the technology domains, and NOT only technical):\n"
             "Besides technology, find real-world and human problems of the kinds below: things that really happen to people, farms, shops, offices and towns, "
             "reported by local and national news sites, newspapers, Facebook, X, YouTube and Instagram pages, Reddit, forums and community groups. "
+            "The kinds are listed newest first: the newest upload gets the most cards, and older ones keep getting some until the team deletes them. "
             "The team's example under each kind is only ONE SAMPLE of a wider kind: do not look for that same event or only that place. Search the WHOLE WORLD "
             "(India, the rest of Asia, Africa, Europe, the Americas, Australia) for DIFFERENT real incidents of the same kind, and for related ones (the same "
             "cause, victims or business, in other settings), so the cards cover many countries and many situations. For each kind find as many different "
@@ -538,10 +557,14 @@ class RadarService:
                     shape=SHAPE, watchlist=self.context["watchlist"], languages=self.context["languages"],
                     platforms=self.context["platforms"], role=self.context["role"], skill=self.context["skill"],
                     tz=self.tz_name, stack=self.context["stack"], recent="\n".join(f"- {t}" for t in recent) or "(none)",
-                    custom=self.custom_block(), language_rule=self.language_rule(),
+                    custom=self.custom_block(), language_rule=self.language_rule(), only=self.only_block(), count_rule=self.count_rule(),
                 )
                 answer = await self.claude.run_custom(prompt, self._options(), timeout=1500)
                 report = clean(parse(answer), key, {_norm(t) for t in recent})
+                report["watch"] = [  # what the team uploaded, exactly as the radar page shows it: the e-mail starts with this
+                    {f: str(k.get(f) or "") for f in ("name", "incident", "affected", "app_plan", "pattern", "app")} | {"image": bool(k.get("image"))}
+                    for k in (reversed(self.control.kinds()) if self.control else [])
+                ]
                 self._save(report)
                 self._failed_at = None
                 logger.info("Radar %s: %d problem(s)", key, len(report["problems"]))

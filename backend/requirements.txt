@@ -13,3 +13,4 @@ faster-whisper>=1.0
 psycopg[binary]>=3.2
 av>=14,<17          # faster-whisper's audio decoder: newer versions break it
 edge-tts>=7.0       # Claude's Tamil and English voice for the talking orb
+tzdata
