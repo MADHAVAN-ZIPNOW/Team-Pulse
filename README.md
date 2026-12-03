@@ -212,3 +212,31 @@ so there is no second sign-in and no Entra app registration or admin approval to
 - Settings: `WORKER_TOKEN` on the server and in `worker/.env` (same value, never committed), `TEAMPULSE_URL`, `WATCH_PROJECTS`, `AZDO_ORG`, `AZDO_PROJECT`, `WORKER_REVIEWERS`, `WORKER_PR_LINES` (default 400).
 - **Claude usage sheet (every day at 5 pm)**: after `USAGE_REPORT_HOUR` (default 17, on the `RADAR_TZ` clock) the server reads, for each account in `SHARED_CLAUDE_TOKENS`, how full its 5-hour and weekly Claude limits are and when the weekly limit resets (the same numbers as the Claude Monitor) and writes them into the first tab of the team's "Claude Usage" Google Sheet, in the account holder's row for the day: Claude usage and Weekly limit = weekly % used, Daily limit = 5-hour % used, Reset On = weekly reset. A missing date is added under the last block; a cell that already holds something typed by hand is never overwritten; sending a day twice is harmless. The Google side is `worker/usage_sheet.gs` (a web app on the sheet); set `USAGE_SHEET_URL` and `USAGE_SHEET_SECRET` on the server. Only account names and percentages leave the server, never a token. `python worker/limits_report.py --local` shows the numbers, without `--now` it shows where they would go, `--now` writes them (for a manual run from any PC).
 
+## GIT SHIELD (sidebar)
+
+One dashboard for the security of **every GitHub repository your token can reach** (your own, organizations you belong to, repositories
+you collaborate on). It fits one screen: tiles on top, panels below with Previous / Next.
+
+**Nobody gets in until the owner allows it.** The owner is whoever is in `ADMIN_EMAILS`. Everybody else sees a locked page and can
+*request access*; the owner sees the request on the Access panel and allows it for 1 hour, 1 day, 7 days or until revoked, or declines.
+Nothing about any repository is sent to a person who is not allowed (the API answers 403). Every request and decision is written to a
+tamper-evident audit log (append-only table in Postgres + a hash chain).
+
+Set up:
+
+1. Create a **read-only** fine-grained token at <https://github.com/settings/personal-access-tokens/new> (All repositories; Read-only for
+   Metadata, Administration, Contents, Webhooks, Actions, Secret scanning / Dependabot / Code scanning alerts; set an expiry date).
+2. Put it in `.env` (locally) or the Render dashboard as **`GIT_TOKEN`**. It is never stored in the database, shown in the UI or logged.
+3. Make sure `ADMIN_EMAILS` contains your sign-in email, and set `DATABASE_URL` (the free Postgres) so the history survives restarts.
+   Without it a local file is used and the page says so. Tables are created and updated automatically at start-up (Alembic).
+
+What it does today: finds and keeps in sync every account, organization and repository (a new repository is found and registered on the
+next sync, default every 15 minutes), notices visibility / rename / default-branch changes, tracks token expiry and the API rate limit.
+
+What it cannot do, and says so on screen: GitHub only gives *aggregate* clone and view totals (never who), so it cannot identify or stop
+anonymous visitors of a **public** repository, and the access gate protects this dashboard, not GitHub itself. Organization audit logs need
+an organization owner (full API: GitHub Enterprise Cloud). Traffic, collaborator/permission monitoring, webhooks, the detection engine,
+secret scanning and incident response are the next builds; until then their tiles say "Not collected yet" rather than showing a made-up number.
+
+Code: `backend/app/gitshield/`, `backend/app/routes/gitshield_routes.py`, `frontend/src/pages/GitShieldPage.tsx`; tests `backend/tests/test_gitshield_*.py`
+(`GITSHIELD_TEST_PG_URL=postgresql://... pytest` also runs the Postgres-only checks).

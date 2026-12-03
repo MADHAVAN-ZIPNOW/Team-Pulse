@@ -44,6 +44,8 @@ services:
         sync: false
       - key: ADMIN_EMAILS              # who sees the Claude Monitor page and may choose the app-wide account
         sync: false
+      - key: GIT_TOKEN                 # GIT SHIELD: read-only fine-grained GitHub token (README 'GIT SHIELD'). ADMIN_EMAILS = the owner who approves access
+        sync: false
       - key: CLAUDE_NOTIFY_TO          # extra people emailed when the app-wide Claude account changes
         sync: false
       - key: DEFAULT_CLAUDE_ACCOUNT    # optional: which account is in use after a restart

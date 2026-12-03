@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -70,6 +70,9 @@ class Settings:
     mail_client_id: str = ""  # optional: a SEPARATE Entra app that has the Mail.Send permission (sign-in keeps using AZURE_CLIENT_ID)
     mail_client_secret: str = ""
     database_url: str = ""  # a free Postgres (Neon): the radar keeps its reports and settings there, so a restart never loses them
+    git_token: str = field(default="", repr=False)  # GIT_TOKEN: GitHub fine-grained token GIT SHIELD monitors with (never shown, never logged)
+    gitshield_enabled: bool = True  # GITSHIELD_ENABLED: the GIT SHIELD page works once GIT_TOKEN is set
+    gitshield_sync_minutes: int = 15  # GITSHIELD_SYNC_MINUTES: how often every repository, organization and its settings are re-read
     radar_watchlist: str = "FastAPI, React, Vite, TypeScript, Python, Docker, Render, Azure DevOps, Microsoft Graph API, Microsoft Entra ID (MSAL), Claude API and Claude Code"
     radar_domains: str = ""  # comma-separated domains the radar covers and the search box offers ("" = the built-in broad list)
     radar_languages: str = "Python, TypeScript"
@@ -230,6 +233,9 @@ def get_settings() -> Settings:
         mail_client_id=os.getenv("RADAR_MAIL_CLIENT_ID", "").strip(),
         mail_client_secret=os.getenv("RADAR_MAIL_CLIENT_SECRET", "").strip(),
         database_url=os.getenv("DATABASE_URL", "").strip(),
+        git_token=(os.getenv("GIT_TOKEN") or os.getenv("GITTOKEN") or "").strip(),
+        gitshield_enabled=_bool("GITSHIELD_ENABLED", True),
+        gitshield_sync_minutes=min(1440, max(5, int(os.getenv("GITSHIELD_SYNC_MINUTES", "15") or 15))),
         worker_token=os.getenv("WORKER_TOKEN", "").strip(),
         usage_sheet_url=os.getenv("USAGE_SHEET_URL", "").strip(),
         usage_sheet_secret=os.getenv("USAGE_SHEET_SECRET", "").strip(),

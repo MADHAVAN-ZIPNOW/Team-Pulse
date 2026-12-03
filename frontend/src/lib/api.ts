@@ -176,6 +176,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+// ---- GIT SHIELD: every GitHub repository the monitoring token can reach. Nothing is shown until the owner allows it.
+export type GsAccess = "owner" | "approved" | "pending" | "denied" | "none";
+export interface GsStatus {
+  available: boolean; configured?: boolean; enabled?: boolean; access?: GsAccess; ownerConfigured?: boolean; isOwner?: boolean;
+  pendingRequests?: number; syncing?: boolean; intervalMinutes?: number;
+  storage?: { kind: string; persistent: boolean };
+  connection?: { label: string; login: string | null; status: string; tokenExpiresAt: string | null; expiryWarning: string | null;
+    rateLimitRemaining: number | null; rateLimitResetAt: string | null; lastValidatedAt: string | null; lastError: string | null } | null;
+  lastSync?: { status: string; startedAt: string | null; finishedAt: string | null; repositories: number; error: string | null;
+    warnings: string[]; newRepositories: string[]; changes: string[] } | null;
+  totals?: { accounts: number; repositories: number; public: number; private: number; internal: number; archived: number; forks: number; flagged: number; monitored: number };
+}
+export interface GsRepo {
+  id: string; fullName: string; name: string; account: { login: string; type: string }; visibility: string; description: string | null;
+  defaultBranch: string | null; archived: boolean; fork: boolean; flagged: boolean; stars: number; forks: number; openIssues: number;
+  pushedAt: string | null; yourAccess: string; monitoring: boolean; securityStatus: string; securityScore: number | null;
+  firstSeenAt: string | null; lastSyncedAt: string | null; traffic: null;
+}
+export interface GsAccount { login: string; type: string; isAdmin: boolean; monitoringEnabled: boolean; autoRegisterNewRepos: boolean; repositories: number; auditLog: string; lastSyncedAt: string | null }
+export interface GsAccessRequest { id: string; person: string; name: string | null; message: string | null; status: string; requestedAt: string; decidedBy: string | null; decidedAt: string | null; expiresAt: string | null }
+export interface GsRepoQuery { visibility?: string; archived?: boolean; flagged?: boolean; q?: string; limit: number; offset: number }
+
 const qs = (params: Record<string, string>) => new URLSearchParams(params).toString();
 const prQs = (r: PrRef) => qs({ organization: r.organization, project: r.project, repository: r.repository });
 const prPath = (id: number, r: PrRef, sub = "") => `/api/azure/pull-requests/${id}${sub}?${prQs(r)}`;
@@ -220,6 +242,21 @@ export const api = {
   setAuto: (enabled: boolean, organization: string, project: string) =>
     request<AutoStatus>("/api/meetings/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled, organization, project }) }),
   radar: () => request<RadarOverview>("/api/radar"),
+  gsStatus: () => request<GsStatus>("/api/gitshield/status"),
+  gsRepos: (f: GsRepoQuery) => {
+    const p = new URLSearchParams({ limit: String(f.limit), offset: String(f.offset) });
+    if (f.visibility) p.set("visibility", f.visibility);
+    if (f.archived !== undefined) p.set("archived", String(f.archived));
+    if (f.flagged !== undefined) p.set("flagged", String(f.flagged));
+    if (f.q) p.set("q", f.q);
+    return request<{ total: number; items: GsRepo[] }>(`/api/gitshield/repositories?${p}`);
+  },
+  gsAccounts: () => request<{ items: GsAccount[] }>("/api/gitshield/accounts"),
+  gsSync: () => request<{ status: string; error?: string }>("/api/gitshield/sync", { method: "POST" }),
+  gsAsk: (message: string) => request<{ status: string }>("/api/gitshield/access/request", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }) }),
+  gsRequests: () => request<{ items: GsAccessRequest[] }>("/api/gitshield/access/requests"),
+  gsDecide: (id: string, decision: "approve" | "deny" | "revoke", hours?: 1 | 24 | 168) =>
+    request<{ status: string }>(`/api/gitshield/access/requests/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision, hours: hours ?? null }) }),
   radarSearch: (query: string, domain: string) =>
     request<{ id: string }>("/api/radar/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, domain }) }),
   radarSearchState: (id: string) => request<RadarSearch>(`/api/radar/search/${id}`),

@@ -20,7 +20,7 @@ from .auth.microsoft_auth import MicrosoftAuth
 from .azure_devops.client import AzureDevOpsError
 from .claude.claude_code_service import ClaudeCodeService
 from .config import Settings, get_settings
-from .routes import auth_routes, az_routes, azure_routes, chat_routes, automation_routes, claude_routes, meeting_routes, radar_routes, trends_routes
+from .routes import auth_routes, az_routes, azure_routes, chat_routes, automation_routes, claude_routes, gitshield_routes, meeting_routes, radar_routes, trends_routes
 from .services.claude_switcher import AccountSwitcher
 from .services.claude_usage import ClaudeUsage, LimitsCache
 from .services.usage_sheet import UsageSheet
@@ -36,6 +36,8 @@ from .services.radar_service import DEFAULT_DOMAINS, RadarService
 from .services.radar_store import make_store
 from .services.automation_store import AutomationStore
 from .services.trends_service import TrendsService
+from .gitshield.db import GitShieldDB, resolve_url
+from .gitshield.service import GitShieldService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("pr_assistant")
@@ -141,6 +143,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             mailer, control=radar_control,
         )
         radar_task = asyncio.create_task(app.state.radar.run_forever())
+    app.state.gitshield = None
+    gitshield_task: asyncio.Task[None] | None = None
+    if settings.gitshield_enabled and settings.git_token:  # GIT SHIELD: watches every GitHub repository the GIT_TOKEN can reach
+        try:
+            gs_db = GitShieldDB(resolve_url(settings.database_url, Path(settings.radar_dir).parent if settings.radar_dir else Path("data")))
+            gs_db.init()  # creates/updates its tables (Alembic) - Postgres when DATABASE_URL is set, a local file otherwise
+            if gs_db.kind != "postgresql":
+                logger.warning("GIT SHIELD keeps its history in a local file: without DATABASE_URL it is lost when this server restarts.")
+            app.state.gitshield = GitShieldService(gs_db, settings.git_token, settings.gitshield_sync_minutes)
+            gitshield_task = asyncio.create_task(app.state.gitshield.run_forever())
+        except Exception as exc:  # noqa: BLE001 - never stop the whole app because GIT SHIELD cannot start
+            logger.error("GIT SHIELD could not start (%s). The rest of the app is not affected.", type(exc).__name__)
     try:
         yield
     finally:
@@ -158,6 +172,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             auto_task.cancel()
         if trends_task:
             trends_task.cancel()
+        if gitshield_task:
+            gitshield_task.cancel()
+        if app.state.gitshield:
+            app.state.gitshield.db.dispose()
         if app.state.trends:
             await app.state.trends.curves.aclose()
         await app.state.http.aclose()
@@ -219,6 +237,7 @@ def create_app() -> FastAPI:
     app.include_router(az_routes.router)
     app.include_router(trends_routes.router)
     app.include_router(radar_routes.router)
+    app.include_router(gitshield_routes.router)
     app.include_router(automation_routes.router)
     app.include_router(meeting_routes.router)
     _mount_frontend(app)

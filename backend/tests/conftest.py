@@ -15,3 +15,28 @@ def env(monkeypatch, tmp_path):
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+# ---- GIT SHIELD: migrate ONE template database per test run, then copy it for each test (fast) ----------------------
+@pytest.fixture(scope="session")
+def gs_template(tmp_path_factory):
+    from app.gitshield.db import GitShieldDB
+
+    path = tmp_path_factory.mktemp("gs-template") / "template.db"
+    db = GitShieldDB(f"sqlite:///{path.as_posix()}")
+    db.init()
+    db.dispose()
+    return path
+
+
+@pytest.fixture
+def gs(gs_template, tmp_path):
+    import shutil
+
+    from app.gitshield.db import GitShieldDB
+
+    target = tmp_path / "gs.db"
+    shutil.copy(gs_template, target)
+    db = GitShieldDB(f"sqlite:///{target.as_posix()}")
+    yield db
+    db.dispose()

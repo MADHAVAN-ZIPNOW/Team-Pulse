@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude";
+export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude" | "gitshield";
 
 const ICON_PROPS = { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
 
@@ -28,6 +28,10 @@ const ITEMS: { id: PageId; label: string; hint: string; icon: ReactNode }[] = [
   {
     id: "claude", label: "Claude Monitor", hint: "Spend, usage, limits and alerts for Claude accounts",
     icon: <svg {...ICON_PROPS}><rect x="3" y="3" width="7" height="9" rx="1" /><rect x="14" y="3" width="7" height="5" rx="1" /><rect x="14" y="12" width="7" height="9" rx="1" /><rect x="3" y="16" width="7" height="5" rx="1" /></svg>,
+  },
+  {
+    id: "gitshield", label: "GIT SHIELD", hint: "Security of every GitHub repository, behind your approval",
+    icon: <svg {...ICON_PROPS}><path d="M12 3l8 3v6c0 4.5-3.2 8.2-8 9-4.8-.8-8-4.5-8-9V6l8-3Z" /><path d="M9 12l2 2 4-4" /></svg>,
   },
   {
     id: "trends", label: "Google Trends", hint: "What the world is searching right now",
