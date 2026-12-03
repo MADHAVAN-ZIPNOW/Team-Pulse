@@ -23,6 +23,7 @@ from .config import Settings, get_settings
 from .routes import auth_routes, az_routes, azure_routes, chat_routes, automation_routes, claude_routes, meeting_routes, radar_routes, trends_routes
 from .services.claude_switcher import AccountSwitcher
 from .services.claude_usage import ClaudeUsage, LimitsCache
+from .services.usage_sheet import UsageSheet
 from .services.rate_limit import RateLimiter
 from .services.session_store import PendingFlowStore, SessionStore
 from .services.meeting_agent import MeetingAgent
@@ -84,6 +85,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.claude_switch_percent,
     )
     switch_task = asyncio.create_task(app.state.switcher.run_forever()) if settings.shared_claude_tokens else None
+    app.state.usage_sheet = UsageSheet(app.state.http, app.state.claude_limits, dict(settings.shared_claude_tokens), settings.usage_sheet_url, settings.usage_sheet_secret, settings.usage_report_hour, settings.radar_tz)
+    usage_task = asyncio.create_task(app.state.usage_sheet.run_forever()) if app.state.usage_sheet.enabled() else None  # each day after USAGE_REPORT_HOUR: the accounts' usage goes into the team sheet
 
     def _on_claude_event(ev: dict) -> None:
         app.state.claude_usage.record_event(ev)
@@ -143,6 +146,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         if switch_task:
             switch_task.cancel()
+        if usage_task:
+            usage_task.cancel()
         if radar_task:
             radar_task.cancel()
         if whisper_task:

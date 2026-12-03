@@ -64,6 +64,9 @@ class Settings:
     default_claude_account: str = ""  # DEFAULT_CLAUDE_ACCOUNT: which pool account is active after a restart
     radar_dir: str = ""
     worker_token: str = ""  # shared secret of the PC worker that does the Automation jobs ("" = Automation worker off)
+    usage_sheet_url: str = ""  # USAGE_SHEET_URL: the Google Apps Script web app of the team's "Claude Usage" sheet ("" = no daily write)
+    usage_sheet_secret: str = ""  # USAGE_SHEET_SECRET: the secret that script checks
+    usage_report_hour: int = 17  # USAGE_REPORT_HOUR: after this hour (RADAR_TZ clock) each day's Claude usage is written to the sheet
     mail_client_id: str = ""  # optional: a SEPARATE Entra app that has the Mail.Send permission (sign-in keeps using AZURE_CLIENT_ID)
     mail_client_secret: str = ""
     database_url: str = ""  # a free Postgres (Neon): the radar keeps its reports and settings there, so a restart never loses them
@@ -228,6 +231,9 @@ def get_settings() -> Settings:
         mail_client_secret=os.getenv("RADAR_MAIL_CLIENT_SECRET", "").strip(),
         database_url=os.getenv("DATABASE_URL", "").strip(),
         worker_token=os.getenv("WORKER_TOKEN", "").strip(),
+        usage_sheet_url=os.getenv("USAGE_SHEET_URL", "").strip(),
+        usage_sheet_secret=os.getenv("USAGE_SHEET_SECRET", "").strip(),
+        usage_report_hour=int(os.getenv("USAGE_REPORT_HOUR", "17").strip() or 17),
         radar_dir=_usable(_dir("RADAR_DIR", str(PROJECT_ROOT / "data" / "radar")), "radar"),
         radar_watchlist=os.getenv("RADAR_WATCHLIST", "").strip() or Settings.radar_watchlist,
         radar_domains=os.getenv("RADAR_DOMAINS", "").strip(),
