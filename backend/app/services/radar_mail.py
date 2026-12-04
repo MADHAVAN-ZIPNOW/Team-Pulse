@@ -276,8 +276,9 @@ def render(report: dict[str, Any], page_url: str = "") -> str:
 
 
 class Mailer:
-    def __init__(self, tenant_id: str, client_id: str, client_secret: str, sender: str, recipients: list[str], http: httpx.AsyncClient, page_url: str = "") -> None:
+    def __init__(self, tenant_id: str, client_id: str, client_secret: str, sender: str, recipients: list[str], http: httpx.AsyncClient, page_url: str = "", sender_name: str = "") -> None:
         self.sender, self.recipients, self.http, self.page_url = sender, recipients, http, page_url
+        self.sender_name = sender_name
         self._creds = (tenant_id, client_id, client_secret)
         self._app: msal.ConfidentialClientApplication | None = None  # made on first use: it contacts Microsoft, which must never block start-up
 
@@ -304,6 +305,8 @@ class Mailer:
         """Send any HTML email from the configured mailbox (used for Claude account notices)."""
         body = {
             "message": {
+                # the shown name; the address stays the configured mailbox, so nothing is sent 'as' anybody else
+                **({"from": {"emailAddress": {"name": self.sender_name, "address": self.sender}}} if self.sender_name else {}),
                 "subject": subject_line,
                 "body": {"contentType": "HTML", "content": html_body},
                 "toRecipients": [{"emailAddress": {"address": a}} for a in recipients],

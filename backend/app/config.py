@@ -54,6 +54,7 @@ class Settings:
     radar_enabled: bool = True  # the daily Tech Problem Radar tab
     radar_model: str = "sonnet"
     radar_hours: tuple[int, int, int] = (8, 14, 20)  # morning, afternoon and night runs (hours in radar_tz)
+    radar_mail_from_name: str = "Team Pulse"  # the name people see as the sender (the address is radar_mail_from)
     radar_mail_from: str = ""  # the mailbox the radar email is sent from (needs the Mail.Send app permission)
     radar_mail_to: tuple[str, ...] = ()
     radar_page_url: str = ""
@@ -227,6 +228,7 @@ def get_settings() -> Settings:
         radar_model=os.getenv("RADAR_MODEL", "sonnet").strip() or "sonnet",
         radar_hours=_hours(os.getenv("RADAR_HOURS", "")),
         radar_mail_from=os.getenv("RADAR_MAIL_FROM", "").strip(),
+        radar_mail_from_name=(os.getenv("RADAR_MAIL_FROM_NAME", "Team Pulse").strip()[:60] or "Team Pulse"),
         radar_mail_to=tuple(a.strip() for a in os.getenv("RADAR_MAIL_TO", "").split(",") if re.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+", a.strip())),
         radar_page_url=os.getenv("RADAR_PAGE_URL", "").strip(),
         radar_tz=os.getenv("RADAR_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata",

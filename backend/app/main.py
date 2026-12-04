@@ -86,7 +86,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mail_id = settings.mail_client_id or settings.client_id  # e-mail may use its own app, so the sign-in app never needs the Mail.Send permission
     mail_secret = settings.mail_client_secret or settings.client_secret
     if settings.radar_mail_from and settings.tenant_id and mail_id and mail_secret:
-        claude_mailer = Mailer(settings.tenant_id, mail_id, mail_secret, settings.radar_mail_from, notify_to, app.state.http)
+        claude_mailer = Mailer(settings.tenant_id, mail_id, mail_secret, settings.radar_mail_from, notify_to, app.state.http, sender_name=settings.radar_mail_from_name)
     app.state.switcher = AccountSwitcher(
         app.state.claude_usage, app.state.claude_limits, app.state.http, dict(settings.shared_claude_tokens), claude_mailer, notify_to,
         settings.claude_switch_percent,
@@ -137,7 +137,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.radar_mail_from and settings.tenant_id and mail_id and mail_secret:  # the people come from the control panel (or RADAR_MAIL_TO)
             mailer = Mailer(
                 settings.tenant_id, mail_id, mail_secret, settings.radar_mail_from, list(settings.radar_mail_to),
-                app.state.http, settings.radar_page_url,
+                app.state.http, settings.radar_page_url, sender_name=settings.radar_mail_from_name,
             )
         radar_store = make_store(settings.radar_dir, settings.database_url)
         radar_control = RadarControl(radar_store, settings.radar_hours, list(settings.radar_mail_to))
