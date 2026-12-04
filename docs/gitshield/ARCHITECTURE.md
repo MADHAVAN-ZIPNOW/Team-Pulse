@@ -54,9 +54,9 @@ Policy lives on `github_accounts`, so a newly discovered repository inherits it.
 |---|---|---|
 | 1 | Structure, schema, crypto, audit trail | done |
 | 2 | GitHub client, discovery of every account/org/repo, new-repo registration, token expiry, sync loop, access gate, dashboard shell | done |
-| 3 | Traffic (clones/views/forks) + charts | next |
+| 3 | Traffic (clones/views, aggregate) + chart | done (needs push access; else shown Unavailable) |
 | 4 | Webhook receiver (HMAC, dedupe), collaborators/permissions/apps/webhooks snapshots + diffs, access-request on new collaborator | |
-| 5 | Detection rules (visibility, collaborators, force-push, branch delete, Actions, webhooks, secrets, spikes) + alert model | |
+| 5 | Detection rules + alert model (`monitor.py`, polled each sync) | done: see below; webhook receiver for instant events still open |
 | 6 | Secret scanning (Gitleaks) + Semgrep/Trivy, masked findings, new-repo scan | |
 | 7 | Incident response, 120 s target, approval-gated actions across repositories | |
 | 8 | Notifications (e-mail via the existing mailer, Teams/Slack) | |
@@ -65,3 +65,24 @@ Policy lives on `github_accounts`, so a newly discovered repository inherits it.
 ## Tests
 `backend/tests/test_gitshield_*.py` (client with a fake GitHub, discovery, service, access gate over HTTP, audit chain, migrations).
 `GITSHIELD_TEST_PG_URL=postgresql://… pytest` also runs the Postgres-only append-only checks.
+
+## Detection (what runs every sync)
+`backend/app/gitshield/monitor.py` polls GitHub's read APIs per repository (least-recently-checked first, stops before the rate limit)
+and raises a `security_alert` + rule-based `threat_assessment` + audit entry. The first observation of each capability only sets a
+baseline, so there is no alert storm on first run. A capability GitHub refuses for this token is recorded as *unavailable* (retried every
+6 h) and the dashboard says so.
+
+| Rule | Source | Severity |
+|---|---|---|
+| Made public / visibility change, new repository | discovery diff | critical / medium, low |
+| Branch deleted, collaborator added, fork | repo events | high (default branch) or medium, high, low |
+| Force push / history rewrite | default-branch SHA + `compare` | high (indicator) |
+| Sensitive file name committed (`.env`, `*.pem`, `id_rsa`, `*.tfstate`...) / workflow file changed | `compare` file list (names only) | high / medium (indicators) |
+| Branch protection removed; unprotected public default branch | protection endpoint | high / low |
+| New collaborator, admin promotion, new invitation | collaborators + invitations | high-medium |
+| Webhook added / changed (host + hash stored, never the URL path or secret) | hooks | high / medium |
+| GitHub secret-scanning and Dependabot critical/high alerts | alert endpoints (admin + plan) | critical / high; secret value never stored |
+| Clone spike (>=20 and >5x the daily average) | traffic (aggregate) | medium (indicator) |
+
+Alerts are **recommendations only**: nothing is changed on GitHub. The owner can mark an alert investigating / resolved / not a threat
+(audited). Polling means minutes of delay, not instant; instant needs the webhook receiver (not built).

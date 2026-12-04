@@ -16,8 +16,12 @@ from .client import GitHubError
 from .connections import ClientFactory, client_for, default_client_factory, ensure_env_connection, expiry_warning, validate_connection
 from .db import GitShieldDB
 from .discovery import sync_connection
-from .models import GithubAccount, GithubConnection, Repository, SynchronizationJob
-from .models.enums import Visibility
+from .monitor import CAPS, run_monitoring
+from .audit import append_audit
+from .models import (GithubAccount, GithubConnection, Repository, RepositoryTraffic, ScanFinding, SecurityAlert,
+                     SynchronizationJob)
+from .models.enums import AlertStatus, FindingStatus, Severity, TrafficMetric, Visibility
+from datetime import timedelta
 
 logger = logging.getLogger("pr_assistant.gitshield")
 
@@ -64,12 +68,14 @@ class GitShieldService:
             with client_for(conn, self.env_token, self.factory) as client:
                 try:
                     r = sync_connection(s, conn, client)
+                    mon = run_monitoring(s, conn, client, first_sync=r.first_sync,
+                                         visibility_changes=r.visibility_changes, new_repositories=r.new_repositories)
                 except GitHubError as exc:           # the failed job + audit row are kept (we do not re-raise)
                     logger.warning("GIT SHIELD sync failed: %s", exc)
                     return {"status": "failed", "error": str(exc)}
         logger.info("GIT SHIELD sync: %d accounts, %d repositories, %d new", r.accounts, r.repositories, len(r.new_repositories))
         return {"status": "ok", "accounts": r.accounts, "repositories": r.repositories,
-                "new": r.new_repositories, "changed": r.changed, "warnings": r.warnings}
+                "new": r.new_repositories, "changed": r.changed, "warnings": r.warnings, "monitoring": mon}
 
     # ---- reads -----------------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -107,7 +113,81 @@ class GitShieldService:
                     "flagged": count(Repository.is_flagged.is_(True)),
                     "monitored": count(Repository.monitoring_enabled.is_(True)),
                 },
+                "metrics": self._metrics(s),
             }
+
+    def _metrics(self, s: Session) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        since = (now - timedelta(days=14)).date()
+        openq = SecurityAlert.status.in_([AlertStatus.OPEN, AlertStatus.INVESTIGATING])
+        by_sev = dict(s.execute(select(SecurityAlert.severity, func.count()).where(openq)
+                                .group_by(SecurityAlert.severity)).all())
+        repos = s.scalars(select(Repository)).all()
+        checked = [r for r in repos if (r.config_snapshot or {}).get("checked_at")]
+        unavail: dict[str, int] = {}
+        for r in checked:
+            for cap in (r.config_snapshot or {}).get("unavail", {}):
+                unavail[cap.split("_")[0] if cap.startswith("traffic") else cap] = unavail.get(
+                    cap.split("_")[0] if cap.startswith("traffic") else cap, 0) + 1
+        coverage = {c: {"unavailable": unavail.get(c, 0), "checked": len(checked)} for c in CAPS if not c.startswith("traffic_")}
+        tr = s.execute(select(RepositoryTraffic.metric, RepositoryTraffic.day, func.sum(RepositoryTraffic.count),
+                              func.sum(RepositoryTraffic.uniques)).where(RepositoryTraffic.day >= since)
+                       .group_by(RepositoryTraffic.metric, RepositoryTraffic.day).order_by(RepositoryTraffic.day)).all()
+        series: dict[str, dict] = {}
+        for m, d, c, u in tr:
+            series.setdefault(d.isoformat(), {"day": d.isoformat(), "clones": 0, "views": 0})[m.value] = int(c or 0)
+        total = lambda m: sum(int(c or 0) for mm, _, c, _ in tr if mm == m)  # noqa: E731
+        since_dt = now - timedelta(days=14)
+        return {
+            "monitoredRepositories": len(checked),
+            "lastCheckedAt": max(((r.config_snapshot or {}).get("checked_at") for r in checked), default=None),
+            "alerts": {"open": sum(by_sev.values()), **{k.value: by_sev.get(k, 0) for k in Severity}},
+            "openSecrets": s.scalar(select(func.count()).select_from(ScanFinding).where(
+                ScanFinding.category == "secret", ScanFinding.status == FindingStatus.OPEN)) or 0,
+            "lastScanAt": _iso(s.scalar(select(func.max(Repository.last_scan_at)))),
+            "traffic": {"available": bool(tr), "clones14d": total(TrafficMetric.CLONES), "views14d": total(TrafficMetric.VIEWS),
+                        "series": list(series.values())} if tr else {"available": False},
+            "newForks14d": s.scalar(select(func.count()).select_from(SecurityAlert).where(
+                SecurityAlert.rule_id == "repository.forked", SecurityAlert.occurred_at >= since_dt)) or 0,
+            "newCollaborators14d": s.scalar(select(func.count()).select_from(SecurityAlert).where(
+                SecurityAlert.rule_id.in_(["collaborator.new", "collaborator.added"]), SecurityAlert.occurred_at >= since_dt)) or 0,
+            "coverage": coverage,
+        }
+
+    def alerts(self, *, status: str | None = "open", severity: str | None = None, limit: int = 100, offset: int = 0) -> dict[str, Any]:
+        with self.db.session() as s:
+            stmt = select(SecurityAlert)
+            if status == "open":
+                stmt = stmt.where(SecurityAlert.status.in_([AlertStatus.OPEN, AlertStatus.INVESTIGATING]))
+            elif status:
+                stmt = stmt.where(SecurityAlert.status == AlertStatus(status))
+            if severity:
+                stmt = stmt.where(SecurityAlert.severity == Severity(severity))
+            total = s.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+            rows = s.scalars(stmt.order_by(SecurityAlert.occurred_at.desc()).limit(limit).offset(offset)).all()
+            return {"total": total, "items": [{
+                "id": str(a.id), "uid": a.event_uid, "title": a.title, "severity": a.severity.value,
+                "provenance": a.provenance.value, "status": a.status.value, "rule": a.rule_id,
+                "repository": (a.evidence or {}).get("repository"), "actor": a.actor_login,
+                "recommendedAction": a.recommended_action, "occurredAt": _iso(a.occurred_at),
+                "evidence": {k: v for k, v in (a.evidence or {}).items() if k != "repository"}} for a in rows]}
+
+    def set_alert_status(self, alert_id: str, status: str, by: str) -> dict[str, Any]:
+        import uuid
+        if status not in ("investigating", "resolved", "false_positive", "open"):
+            raise ValueError("invalid status")
+        try:
+            uid = uuid.UUID(alert_id)
+        except ValueError:
+            raise LookupError("No such alert") from None
+        with self.db.session() as s:
+            a = s.get(SecurityAlert, uid)
+            if a is None:
+                raise LookupError("No such alert")
+            old, a.status = a.status.value, AlertStatus(status)
+            append_audit(s, action="alert.status_changed", actor_type="user", actor_id=by, entity_type="security_alert",
+                         entity_id=str(a.id), account_id=a.account_id, details={"from": old, "to": status})
+            return {"id": str(a.id), "status": status}
 
     def accounts(self) -> list[dict[str, Any]]:
         with self.db.session() as s:

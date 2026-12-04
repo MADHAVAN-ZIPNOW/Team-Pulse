@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, type GsAccount, type GsAccessRequest, type GsRepo, type GsStatus } from "../lib/api";
+import { api, type GsAccount, type GsAccessRequest, type GsAlert, type GsRepo, type GsStatus } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
 import { Badge, ErrorState, Spinner } from "../components/common";
 import { Pager } from "../components/Pager";
@@ -150,18 +150,21 @@ function Dashboard({ s, reload }: { s: GsStatus; reload: () => void }) {
     } catch (e) { setSyncMsg(e instanceof Error ? e.message : "Sync failed."); } finally { setSyncing(false); }
   };
   if (!t) return <div className="p-6"><ErrorState message="No data yet." onRetry={reload} /></div>;
+  const m = s.metrics;
+  const has = (cap: string) => !!m && m.monitoredRepositories > 0 && (m.coverage[cap]?.unavailable ?? 0) < (m.coverage[cap]?.checked ?? 0);
   const pending = s.pendingRequests ?? 0;
   const ok = conn?.status === "active";
 
   const panels: ReactNode[] = [
     <OverviewPanel key="o" s={s} accounts={accounts.data?.items ?? []} />,
+    <AlertsPanel key="al" owner={owner} refreshKey={s.metrics?.lastCheckedAt ?? ""} onChanged={reload} />,
     <HealthPanel key="h" s={s} />,
     <ReposPanel key="r" total={t.repositories} />,
     <AccountsPanel key="a" accounts={accounts.data?.items ?? null} error={accounts.error} />,
     <AccessPanel key="x" owner={owner} onChanged={reload} />,
     <CoveragePanel key="c" />,
   ];
-  const titles = ["Overview", "Connection & traffic", "Repositories", "Accounts & organizations", owner ? `Access requests${pending ? ` (${pending})` : ""}` : "Access", "What GIT SHIELD can see"];
+  const titles = ["Overview", `Alerts${m && m.alerts.open ? ` (${m.alerts.open})` : ""}`, "Connection & traffic", "Repositories", "Accounts & organizations", owner ? `Access requests${pending ? ` (${pending})` : ""}` : "Access", "What GIT SHIELD can see"];
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden p-4">
@@ -182,15 +185,15 @@ function Dashboard({ s, reload }: { s: GsStatus; reload: () => void }) {
         <Tile label="Repositories" value={t.repositories} note={`${t.monitored} monitored`} />
         <Tile label="Public" value={t.public} />
         <Tile label="Private" value={t.private} note={t.internal ? `${t.internal} internal` : undefined} />
-        <Tile label="Clones" value={null} />
-        <Tile label="Views" value={null} />
+        <Tile label="Clones" value={m?.traffic.available ? m.traffic.clones14d ?? 0 : null} note="last 14 days" />
+        <Tile label="Views" value={m?.traffic.available ? m.traffic.views14d ?? 0 : null} note="last 14 days" />
         <Tile label="Unique visitors" value={null} />
-        <Tile label="New forks" value={null} />
-        <Tile label="New contributors" value={null} />
-        <Tile label="Open alerts" value={null} />
-        <Tile label="Suspicious events" value={null} />
-        <Tile label="Exposed secrets" value={null} />
-        <Tile label="Last security scan" value={null} />
+        <Tile label="New forks" value={has("events") ? m!.newForks14d : null} note="last 14 days" />
+        <Tile label="New collaborators" value={has("collaborators") ? m!.newCollaborators14d : null} note="last 14 days" />
+        <Tile label="Open alerts" value={m && m.monitoredRepositories > 0 ? m.alerts.open : null} />
+        <Tile label="Suspicious events" value={m && m.monitoredRepositories > 0 ? m.alerts.high + m.alerts.critical : null} note="high + critical" />
+        <Tile label="Exposed secrets" value={has("secret_scanning") ? m!.openSecrets : null} note="GitHub scanning" />
+        <Tile label="Last security scan" value={m?.lastScanAt ? when(m.lastScanAt) : null} />
         <Tile label="Security score" value={null} />
         <Tile label="Accounts / orgs" value={t.accounts} />
       </div>
@@ -235,6 +238,46 @@ function OverviewPanel({ s, accounts }: { s: GsStatus; accounts: GsAccount[] }) 
   );
 }
 
+const SEV_TONE = { critical: "red", high: "red", medium: "amber", low: "sky", info: "sky" } as const;
+
+function AlertsPanel({ owner, refreshKey, onChanged }: { owner: boolean; refreshKey: string; onChanged: () => void }) {
+  const [ref, h] = useHeight();
+  const list = useAsync(() => api.gsAlerts("open"), [refreshKey]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const rows = fit(h, 90, 58, 2, 12);
+  const mark = async (a: GsAlert, st: "investigating" | "resolved" | "false_positive") => {
+    setBusy(a.id); setErr(null);
+    try { await api.gsAlertSet(a.id, st); list.reload(); onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : "Failed."); } finally { setBusy(null); }
+  };
+  const items = list.data?.items ?? [];
+  return (
+    <div ref={ref} className="h-full min-h-0">
+      <Panel title="Open alerts" right={<span className="text-xs text-slate-500">rule-based indicators, not proof of an attack</span>}>
+        {list.error ? <ErrorState message={list.error} onRetry={list.reload} /> : !list.data ? <Spinner /> : items.length === 0
+          ? <p className="text-sm text-slate-300">No open alerts. GIT SHIELD checks every repository each sync; tiles show Unavailable where GitHub does not allow a check.</p>
+          : <ul className="min-h-0 flex-1 space-y-1.5 overflow-hidden">
+            {items.slice(0, rows).map((a) => (
+              <li key={a.id} className="rounded border border-slate-800 px-2.5 py-1">
+                <div className="flex items-center gap-2">
+                  <Badge tone={SEV_TONE[a.severity]}>{a.severity}</Badge>
+                  <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-200" title={a.title}>{a.title}</span>
+                  <span className="shrink-0 text-xs text-slate-500">{when(a.occurredAt)}</span>
+                  {owner && <>
+                    <button disabled={busy === a.id} onClick={() => mark(a, "resolved")} className="shrink-0 rounded border border-slate-700 px-2 py-0.5 text-xs font-semibold text-slate-200 disabled:opacity-50">Resolve</button>
+                    <button disabled={busy === a.id} onClick={() => mark(a, "false_positive")} className="shrink-0 rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-400 disabled:opacity-50">Not a threat</button>
+                  </>}
+                </div>
+                {a.recommendedAction && <p className="line-clamp-1 text-xs text-slate-500" title={a.recommendedAction}>{a.actor ? `By ${a.actor}. ` : ""}{a.recommendedAction}</p>}
+              </li>))}
+            {items.length > rows && <li className="text-xs text-slate-500">+{items.length - rows} more (make the window taller to see them)</li>}
+          </ul>}
+        {err && <p role="alert" className="mt-1 text-xs text-red-300">{err}</p>}
+      </Panel>
+    </div>
+  );
+}
+
 function HealthPanel({ s }: { s: GsStatus }) {
   const conn = s.connection;
   const sync = s.lastSync;
@@ -253,8 +296,17 @@ function HealthPanel({ s }: { s: GsStatus }) {
         {sync && sync.warnings.length > 0 && <p className="mt-1 line-clamp-2 text-xs text-slate-500">{sync.warnings.join(" ")}</p>}
       </Panel>
       <Panel title="Traffic (clones, views, unique visitors)">
-        <p className="text-sm text-slate-300">Not collected yet. This is the next build.</p>
-        <p className="mt-2 text-xs text-slate-500">GitHub only gives these as <strong>aggregate</strong> daily totals for the last 14 days, and only for repositories where the token has push access. It never says who cloned or visited a public repository, so GIT SHIELD cannot identify or stop anonymous visitors.</p>
+        {s.metrics?.traffic.available && s.metrics.traffic.series?.length ? (
+          <div className="h-full min-h-[90px] flex-1">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={s.metrics.traffic.series} margin={{ top: 4, right: 4, bottom: 0, left: -20 }}>
+                <XAxis dataKey="day" tick={{ fontSize: 10 }} tickFormatter={(d: string) => d.slice(5)} /><YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
+                <Tooltip /><Bar dataKey="clones" fill="#0078d4" /><Bar dataKey="views" fill="#8764b8" />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : <p className="text-sm text-slate-300">Unavailable for this token. GitHub gives traffic only to tokens with push access.</p>}
+        <p className="mt-2 line-clamp-3 text-xs text-slate-500">Aggregate daily totals, last 14 days. GitHub never says who cloned or visited a public repository, so GIT SHIELD cannot identify or stop anonymous visitors.</p>
       </Panel>
     </div>
   );
@@ -422,10 +474,13 @@ const COVERAGE: { name: string; state: "live" | "next" | "needs" | "never"; note
   { name: "Repositories, visibility, stars, forks", state: "live", note: "Every sync, for every account and organization the token reaches." },
   { name: "Visibility / rename / default-branch changes", state: "live", note: "Noticed on each sync (confirmed state; exact time and person are not given)." },
   { name: "New repositories", state: "live", note: "Found and registered automatically; scans come with the scanner build." },
-  { name: "Clones, views, unique visitors", state: "next", note: "Aggregate 14-day totals; needs push access on the repository." },
-  { name: "Collaborators, permissions, new forks", state: "next", note: "Needs admin access on the repository." },
-  { name: "Branch deletes, force pushes, Actions, webhooks", state: "next", note: "Live through GitHub webhooks once they are connected." },
-  { name: "Secret scanning (Gitleaks) and code checks", state: "next", note: "Secret values are never stored, only a masked preview." },
+  { name: "Clones and views (aggregate)", state: "live", note: "Aggregate 14-day totals; shows Unavailable without push access. Unique visitors are not collected." },
+  { name: "New collaborators, invitations, admin promotions", state: "live", note: "Checked every sync; needs admin access on the repository." },
+  { name: "Branch deletes, force pushes, forks, made-public", state: "live", note: "Detected by polling GitHub events/commits each sync (minutes, not instant)." },
+  { name: "Sensitive files and workflow changes in new commits", state: "live", note: "File names only; contents are never read." },
+  { name: "Branch protection removed, new/changed webhooks", state: "live", note: "Needs admin access; shown Unavailable otherwise." },
+  { name: "GitHub secret scanning + Dependabot alerts", state: "needs", note: "Shown only where GitHub provides them (admin + plan). Secret values are never stored." },
+  { name: "Own scanning (Gitleaks / Semgrep / Trivy)", state: "next", note: "Later build." },
   { name: "Organization audit log (actor, IP)", state: "needs", note: "Organization owner; the full API needs GitHub Enterprise Cloud." },
   { name: "Authorized GitHub Apps on an organization", state: "needs", note: "Organization admin." },
   { name: "OAuth apps / token events of a personal account", state: "never", note: "GitHub does not expose these through its API." },

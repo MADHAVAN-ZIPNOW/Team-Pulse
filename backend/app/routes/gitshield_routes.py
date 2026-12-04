@@ -172,6 +172,33 @@ async def repositories(
                                            limit=limit, offset=offset))
 
 
+@router.get("/alerts", dependencies=[Depends(require_access)])
+async def alerts(
+    request: Request,
+    status: Literal["open", "investigating", "resolved", "false_positive"] | None = "open",
+    severity: Literal["info", "low", "medium", "high", "critical"] | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        lambda: _svc(request).alerts(status=status, severity=severity, limit=limit, offset=offset))
+
+
+class AlertBody(BaseModel):
+    status: Literal["open", "investigating", "resolved", "false_positive"]
+
+
+@router.post("/alerts/{alert_id}", dependencies=[Depends(require_owner), Depends(require_same_origin)])
+async def update_alert(alert_id: str, body: AlertBody, request: Request,
+                       session: Annotated[Session, Depends(get_current_session)]) -> dict[str, Any]:
+    if not _decide_limiter.check(_who(session) or "?"):
+        raise HTTPException(status_code=429, detail="Too many changes. Slow down.")
+    try:
+        return await asyncio.to_thread(_svc(request).set_alert_status, alert_id, body.status, _who(session))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.post("/sync", dependencies=[Depends(require_owner), Depends(require_same_origin)])
 async def sync(request: Request, session: Annotated[Session, Depends(get_current_session)]) -> dict[str, Any]:
     """Re-read every account, organization and repository now (the server also does this by itself)."""

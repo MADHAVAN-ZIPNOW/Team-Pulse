@@ -155,7 +155,8 @@ class GitHubClient:
         raise GitHubError("retries exhausted")  # pragma: no cover
 
     def get(self, path: str, **params: Any) -> Any:
-        return self.request("GET", path, params=params or None).json()
+        r = self.request("GET", path, params=params or None)
+        return r.json() if r.content else None
 
     def paginate(self, path: str, **params: Any) -> Iterator[Any]:
         """Yield every item across all pages (follows Link rel=next)."""
@@ -163,7 +164,7 @@ class GitHubClient:
         url: str | None = path
         for _ in range(MAX_PAGES):
             r = self.request("GET", url, params=params if url == path else None)
-            data = r.json()
+            data = r.json() if r.content else []
             yield from (data if isinstance(data, list) else data.get("items", []))
             nxt = r.links.get("next")
             if not nxt:

@@ -34,6 +34,7 @@ def default_state() -> dict:
         "headers": {"x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4990", "x-ratelimit-reset": "1893456000",
                     "github-authentication-token-expiration": "2099-01-01 00:00:00 UTC"},
         "seen_auth": [],
+        "api": {},                    # "/repos/me/private-app/events" -> json  |  (status, json)
     }
 
 
@@ -57,6 +58,10 @@ def make_transport(state: dict) -> httpx.MockTransport:
             if page * size < len(state["repos"]):
                 h["link"] = f'<https://api.github.com/user/repos?page={page + 1}>; rel="next"'
             return httpx.Response(200, json=items, headers=h)
+        hit = state["api"].get(path)
+        if hit is not None:
+            status, body = hit if isinstance(hit, tuple) else (200, hit)
+            return httpx.Response(status, json=body, headers=h)
         return httpx.Response(404, json={"message": "Not Found"}, headers=h)
 
     return httpx.MockTransport(handler)

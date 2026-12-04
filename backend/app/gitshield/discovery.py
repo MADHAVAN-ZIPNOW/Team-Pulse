@@ -25,6 +25,8 @@ class SyncResult:
     new_repositories: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    first_sync: bool = False
+    visibility_changes: list = field(default_factory=list)     # (Repository, old, new)
 
 
 def _visibility(raw: dict) -> Visibility:
@@ -81,6 +83,7 @@ def sync_connection(db: Session, conn: GithubConnection, client: GitHubClient) -
     db.add(job)
     db.flush()
     result = SyncResult()
+    result.first_sync = db.scalar(select(Repository.id).limit(1)) is None
     try:
         me = client.get("/user")
         conn.github_login = me["login"]
@@ -119,6 +122,7 @@ def sync_connection(db: Session, conn: GithubConnection, client: GitHubClient) -
                 if repo.visibility != new_vis:
                     _record_change(db, acct, repo, "repository.visibility_changed",
                                    repo.visibility.value, new_vis.value, now)
+                    result.visibility_changes.append((repo, repo.visibility.value, new_vis.value))
                     result.changed.append(f"{repo.full_name}: visibility {repo.visibility.value} -> {new_vis.value}")
                 if repo.full_name != raw["full_name"]:
                     _record_change(db, acct, repo, "repository.renamed_or_transferred",

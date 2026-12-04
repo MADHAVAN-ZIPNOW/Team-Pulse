@@ -230,13 +230,18 @@ Set up:
 3. Make sure `ADMIN_EMAILS` contains your sign-in email, and set `DATABASE_URL` (the free Postgres) so the history survives restarts.
    Without it a local file is used and the page says so. Tables are created and updated automatically at start-up (Alembic).
 
-What it does today: finds and keeps in sync every account, organization and repository (a new repository is found and registered on the
-next sync, default every 15 minutes), notices visibility / rename / default-branch changes, tracks token expiry and the API rate limit.
+What it does today: finds and keeps in sync every account, organization and repository (default every 15 minutes), and **detects and
+alerts** (recommendations only, nothing is changed on GitHub) on: repository made public / visibility change, new repositories, branch
+deletes, force pushes / history rewrites, sensitive file names committed (names only, contents never read), changed CI workflows, branch
+protection removed, new collaborators / invitations / admin promotions, new or changed webhooks, forks, clone spikes, and GitHub's own
+secret-scanning and Dependabot alerts (the secret value is never stored). It also tracks token expiry and the API rate limit. The owner
+can resolve an alert or mark it "not a threat" (audited). See `docs/gitshield/ARCHITECTURE.md`.
 
 What it cannot do, and says so on screen: GitHub only gives *aggregate* clone and view totals (never who), so it cannot identify or stop
-anonymous visitors of a **public** repository, and the access gate protects this dashboard, not GitHub itself. Organization audit logs need
-an organization owner (full API: GitHub Enterprise Cloud). Traffic, collaborator/permission monitoring, webhooks, the detection engine,
-secret scanning and incident response are the next builds; until then their tiles say "Not collected yet" rather than showing a made-up number.
+anonymous visitors of a **public** repository, and the access gate protects this dashboard, not GitHub itself. Checks GitHub refuses for
+your token (traffic needs push access; collaborators, webhooks, protection and alert endpoints need admin access and sometimes a paid
+plan) show "Unavailable" instead of a number. Detection is polling (minutes, not instant). Organization audit logs need an organization
+owner. Own secret scanning (Gitleaks), automatic response actions and notifications are later builds.
 
 Code: `backend/app/gitshield/`, `backend/app/routes/gitshield_routes.py`, `frontend/src/pages/GitShieldPage.tsx`; tests `backend/tests/test_gitshield_*.py`
 (`GITSHIELD_TEST_PG_URL=postgresql://... pytest` also runs the Postgres-only checks).

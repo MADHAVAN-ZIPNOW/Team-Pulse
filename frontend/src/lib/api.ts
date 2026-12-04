@@ -186,7 +186,19 @@ export interface GsStatus {
     rateLimitRemaining: number | null; rateLimitResetAt: string | null; lastValidatedAt: string | null; lastError: string | null } | null;
   lastSync?: { status: string; startedAt: string | null; finishedAt: string | null; repositories: number; error: string | null;
     warnings: string[]; newRepositories: string[]; changes: string[] } | null;
+  metrics?: GsMetrics;
   totals?: { accounts: number; repositories: number; public: number; private: number; internal: number; archived: number; forks: number; flagged: number; monitored: number };
+}
+export interface GsMetrics {
+  monitoredRepositories: number; lastCheckedAt: string | null; openSecrets: number; lastScanAt: string | null;
+  newForks14d: number; newCollaborators14d: number;
+  alerts: { open: number; info: number; low: number; medium: number; high: number; critical: number };
+  traffic: { available: boolean; clones14d?: number; views14d?: number; series?: { day: string; clones: number; views: number }[] };
+  coverage: Record<string, { unavailable: number; checked: number }>;
+}
+export interface GsAlert {
+  id: string; uid: string; title: string; severity: "info" | "low" | "medium" | "high" | "critical"; provenance: string; status: string; rule: string;
+  repository: string | null; actor: string | null; recommendedAction: string | null; occurredAt: string | null; evidence: Record<string, unknown>;
 }
 export interface GsRepo {
   id: string; fullName: string; name: string; account: { login: string; type: string }; visibility: string; description: string | null;
@@ -251,6 +263,9 @@ export const api = {
     if (f.q) p.set("q", f.q);
     return request<{ total: number; items: GsRepo[] }>(`/api/gitshield/repositories?${p}`);
   },
+  gsAlerts: (status = "open") => request<{ total: number; items: GsAlert[] }>(`/api/gitshield/alerts?status=${status}&limit=100`),
+  gsAlertSet: (id: string, status: "investigating" | "resolved" | "false_positive" | "open") =>
+    request<{ status: string }>(`/api/gitshield/alerts/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }),
   gsAccounts: () => request<{ items: GsAccount[] }>("/api/gitshield/accounts"),
   gsSync: () => request<{ status: string; error?: string }>("/api/gitshield/sync", { method: "POST" }),
   gsAsk: (message: string) => request<{ status: string }>("/api/gitshield/access/request", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }) }),

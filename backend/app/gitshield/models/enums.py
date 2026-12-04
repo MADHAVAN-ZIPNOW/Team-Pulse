@@ -81,6 +81,7 @@ class Scanner(StrEnum):
     SEMGREP = "semgrep"
     TRIVY = "trivy"
     CONFIG = "config"
+    GITHUB = "github"
 
 
 class ScanStatus(StrEnum):

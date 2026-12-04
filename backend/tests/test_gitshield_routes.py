@@ -228,3 +228,21 @@ def test_gitshield_is_off_without_a_token(monkeypatch, tmp_path):
         assert c.get("/api/gitshield/access/me").json()["available"] is False
         assert c.get("/api/gitshield/repositories").status_code == 404
     get_settings.cache_clear()
+
+
+def test_alerts_are_gated_and_only_the_owner_can_change_them(world):
+    from sqlalchemy import select as _sel
+    from app.gitshield.models import GithubAccount, SecurityAlert
+    _sync_as_owner(world)
+    with world.svc.db.session() as s:
+        acct = s.scalar(_sel(GithubAccount))
+        a = SecurityAlert(event_uid="GSA-T-1", account_id=acct.id, rule_id="x", event_type="x", severity="high",
+                          provenance="confirmed_event", title="t", status="open", occurred_at=datetime.now(UTC))
+        s.add(a); s.flush(); aid = str(a.id)
+    assert world.who(STRANGER).get("/api/gitshield/alerts").status_code == 403
+    owner = world.who(OWNER)
+    assert owner.get("/api/gitshield/alerts").json()["total"] == 1
+    assert world.who(STRANGER).post(f"/api/gitshield/alerts/{aid}", json={"status": "resolved"}).status_code == 403
+    assert owner.post(f"/api/gitshield/alerts/{aid}", json={"status": "resolved"}).json()["status"] == "resolved"
+    assert owner.post("/api/gitshield/alerts/nope", json={"status": "resolved"}).status_code == 404
+    assert owner.get("/api/gitshield/alerts").json()["total"] == 0
