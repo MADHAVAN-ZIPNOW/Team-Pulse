@@ -200,6 +200,12 @@ export interface GsAlert {
   id: string; uid: string; title: string; severity: "info" | "low" | "medium" | "high" | "critical"; provenance: string; status: string; rule: string;
   repository: string | null; actor: string | null; recommendedAction: string | null; occurredAt: string | null; evidence: Record<string, unknown>;
 }
+export interface GsTouches {
+  events: { id: string; title: string; rule: string; severity: GsAlert["severity"]; actor: string | null; status: string; occurredAt: string | null; repository: string | null }[];
+  referrers: { name: string; count: number; uniques: number }[]; paths: { name: string; count: number; uniques: number }[];
+  coverage: Record<string, { unavailable: number; checked: number }>;
+}
+export interface GsActivity { id: number; at: string; person: string | null; action: string; what: string | null; access: string | null }
 export interface GsRepo {
   id: string; fullName: string; name: string; account: { login: string; type: string }; visibility: string; description: string | null;
   defaultBranch: string | null; archived: boolean; fork: boolean; flagged: boolean; stars: number; forks: number; openIssues: number;
@@ -266,6 +272,8 @@ export const api = {
   gsAlerts: (status = "open") => request<{ total: number; items: GsAlert[] }>(`/api/gitshield/alerts?status=${status}&limit=100`),
   gsAlertSet: (id: string, status: "investigating" | "resolved" | "false_positive" | "open") =>
     request<{ status: string }>(`/api/gitshield/alerts/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }),
+  gsTouches: () => request<GsTouches>("/api/gitshield/touches"),
+  gsActivity: () => request<{ items: GsActivity[] }>("/api/gitshield/activity"),
   gsAccounts: () => request<{ items: GsAccount[] }>("/api/gitshield/accounts"),
   gsSync: () => request<{ status: string; error?: string }>("/api/gitshield/sync", { method: "POST" }),
   gsAsk: (message: string) => request<{ status: string }>("/api/gitshield/access/request", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }) }),

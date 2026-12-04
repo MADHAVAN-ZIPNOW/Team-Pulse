@@ -190,3 +190,27 @@ def test_alert_workflow_is_audited_and_assessed(env):
                                        ("README.md", False), ("src/app.py", False), ("key.pub", False), ("x/terraform.tfstate", True)])
 def test_sensitive_file_names(path, flag):
     assert sensitive_file(path) is flag
+
+
+def test_who_touched_my_github_automation_and_people(env):
+    st, svc, gs, sync = env
+    api_ok(st, **{f"{R}/keys": [], f"{R}/actions/runs": {"workflow_runs": [{"id": 5, "name": "ci", "event": "push", "actor": {"login": "me"}}]},
+                  f"{R}/stargazers": [{"login": "fan1"}], f"{R}/subscribers": [], "/user/installations": {"installations": []},
+                  f"{R}/traffic/popular/referrers": [], f"{R}/traffic/popular/paths": []})
+    sync()
+    assert alerts(gs) == []                                   # baseline
+    api_ok(st, **{f"{R}/keys": [{"id": 3, "title": "prod-server", "read_only": False}],
+                  f"{R}/actions/runs": {"workflow_runs": [{"id": 6, "name": "deploy", "event": "pull_request", "actor": {"login": "stranger-bot"}},
+                                                          {"id": 5, "name": "ci", "event": "push", "actor": {"login": "me"}},
+                                                          {"id": 7, "name": "ci", "event": "push", "triggering_actor": {"login": "me"}}]},
+                  f"{R}/stargazers": [{"login": "fan1"}, {"login": "fan2"}], f"{R}/subscribers": [{"login": "watcher9"}],
+                  "/user/installations": {"installations": [{"id": 77, "app_slug": "sketchy-app", "repository_selection": "all", "permissions": {"contents": "write"}}]},
+                  f"{R}/traffic/popular/referrers": [{"referrer": "google.com", "count": 9, "uniques": 4}],
+                  f"{R}/traffic/popular/paths": [{"path": "/me/private-app", "count": 9, "uniques": 4, "title": "x"}]})
+    sync()
+    assert rules(gs) == ["app.installed", "deploy_key.added", "repository.starred", "repository.watched", "workflow.unknown_actor"]
+    t = svc.touches()
+    assert {e["actor"] for e in t["events"]} >= {"fan2", "watcher9", "stranger-bot"}
+    assert t["referrers"][0]["name"] == "google.com" and t["paths"][0]["count"] == 9
+    sync()
+    assert len(alerts(gs)) == 5                               # no duplicates; account-level alert has no repo and still works

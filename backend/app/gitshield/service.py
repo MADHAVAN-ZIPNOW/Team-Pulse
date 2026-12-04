@@ -16,7 +16,7 @@ from .client import GitHubError
 from .connections import ClientFactory, client_for, default_client_factory, ensure_env_connection, expiry_warning, validate_connection
 from .db import GitShieldDB
 from .discovery import sync_connection
-from .monitor import CAPS, run_monitoring
+from .monitor import CAPS, TOUCH_RULES, run_monitoring
 from .audit import append_audit
 from .models import (GithubAccount, GithubConnection, Repository, RepositoryTraffic, ScanFinding, SecurityAlert,
                      SynchronizationJob)
@@ -171,6 +171,27 @@ class GitShieldService:
                 "repository": (a.evidence or {}).get("repository"), "actor": a.actor_login,
                 "recommendedAction": a.recommended_action, "occurredAt": _iso(a.occurred_at),
                 "evidence": {k: v for k, v in (a.evidence or {}).items() if k != "repository"}} for a in rows]}
+
+    def touches(self, limit: int = 100) -> dict[str, Any]:
+        """Who/what touched the GitHub account: people and automation GitHub lets us see. Never visitors/cloners."""
+        with self.db.session() as s:
+            rows = s.scalars(select(SecurityAlert).where(SecurityAlert.rule_id.in_(TOUCH_RULES))
+                             .order_by(SecurityAlert.occurred_at.desc()).limit(limit)).all()
+            ref: dict[str, dict] = {}
+            paths: dict[str, dict] = {}
+            for r in s.scalars(select(Repository)).all():
+                snap = r.config_snapshot or {}
+                for src, dst, key in ((snap.get("referrers", []), ref, "referrer"), (snap.get("paths", []), paths, "path")):
+                    for x in src:
+                        d = dst.setdefault(x[key], {"name": x[key], "count": 0, "uniques": 0})
+                        d["count"] += x["count"]; d["uniques"] += x["uniques"]
+            top = lambda d: sorted(d.values(), key=lambda v: -v["count"])[:8]  # noqa: E731
+            m = self._metrics(s)
+            return {"events": [{"id": str(a.id), "title": a.title, "rule": a.rule_id, "severity": a.severity.value,
+                                "actor": a.actor_login, "status": a.status.value, "occurredAt": _iso(a.occurred_at),
+                                "repository": (a.evidence or {}).get("repository")} for a in rows],
+                    "referrers": top(ref), "paths": top(paths),
+                    "coverage": {k: v for k, v in m["coverage"].items() if k in ("deploy_keys", "workflows", "stargazers", "watchers", "referrers", "apps", "collaborators", "invitations")}}
 
     def set_alert_status(self, alert_id: str, status: str, by: str) -> dict[str, Any]:
         import uuid

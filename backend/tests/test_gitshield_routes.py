@@ -29,6 +29,7 @@ def world(monkeypatch, tmp_path):
 
     for name, (n, window) in {"_sync_limiter": (6, 60), "_ask_limiter": (5, 300), "_decide_limiter": (60, 60)}.items():
         monkeypatch.setattr(gr, name, RateLimiter(max_requests=n, window_seconds=window))
+    monkeypatch.setattr(gr, "_seen", {})
     monkeypatch.setenv("GIT_TOKEN", TOKEN)
     monkeypatch.setenv("ADMIN_EMAILS", OWNER)
     monkeypatch.setenv("DATABASE_URL", "")
@@ -246,3 +247,25 @@ def test_alerts_are_gated_and_only_the_owner_can_change_them(world):
     assert owner.post(f"/api/gitshield/alerts/{aid}", json={"status": "resolved"}).json()["status"] == "resolved"
     assert owner.post("/api/gitshield/alerts/nope", json={"status": "resolved"}).status_code == 404
     assert owner.get("/api/gitshield/alerts").json()["total"] == 0
+
+
+def test_owner_sees_who_opened_and_what_they_tried(world):
+    _sync_as_owner(world)
+    stranger = world.who(STRANGER)
+    stranger.get("/api/gitshield/status")                       # opens the locked page
+    assert stranger.get("/api/gitshield/repositories").status_code == 403
+    assert stranger.get("/api/gitshield/alerts").status_code == 403
+    assert stranger.get("/api/gitshield/activity").status_code == 403      # and cannot read the log itself
+    owner = world.who(OWNER)
+    items = owner.get("/api/gitshield/activity").json()["items"]
+    mine = [(i["action"], i["what"], i["access"]) for i in items if i["person"] == STRANGER]
+    assert ("gate.opened", "opened the GIT SHIELD page (locked)", "none") in mine
+    assert ("gate.denied", "GET /api/gitshield/repositories", "none") in mine
+    assert ("gate.denied", "GET /api/gitshield/alerts", "none") in mine
+    stranger.get("/api/gitshield/repositories")                 # repeat within a minute is merged, not spammed
+    assert len([i for i in owner.get("/api/gitshield/activity").json()["items"] if i["what"] == "GET /api/gitshield/repositories"]) == 1
+    rid = stranger.post("/api/gitshield/access/request", json={"message": "hi"}) and owner.get("/api/gitshield/access/requests").json()["items"][0]["id"]
+    owner.post(f"/api/gitshield/access/requests/{rid}", json={"decision": "approve", "hours": 1})
+    stranger.get("/api/gitshield/repositories")
+    acts = [i["action"] for i in owner.get("/api/gitshield/activity").json()["items"]]
+    assert "gate.viewed" in acts and "access.requested" in acts

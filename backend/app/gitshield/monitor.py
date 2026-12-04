@@ -10,6 +10,7 @@ import fnmatch
 import hashlib
 import logging
 import secrets
+from itertools import islice
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.gitshield.audit import append_audit
 from app.gitshield.client import GitHubClient, GitHubError, GitHubNotFound, GitHubPermissionError, RateLimitExceeded
-from app.gitshield.models import (GithubAccount, GithubConnection, Repository, RepositoryTraffic, ScanFinding,
+from app.gitshield.models import (GithubAccount, GithubConnection, Integration, Repository, RepositoryTraffic, ScanFinding,
                                   SecurityAlert, SecurityScan, SynchronizationJob, ThreatAssessment)
 from app.gitshield.models.enums import (AlertStatus, AssessmentMethod, FindingStatus, JobStatus, Provenance,
                                         ScanStatus, ScanTrigger, Scanner, Severity, TrafficMetric)
@@ -34,7 +35,10 @@ SENSITIVE = ("*.env", ".env*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "i
              ".git-credentials", "*.ppk")
 SAFE_SUFFIX = (".example", ".sample", ".template", ".md", ".pub")
 CAPS = ("events", "head", "protection", "collaborators", "invitations", "webhooks", "secret_scanning",
-        "dependabot", "traffic")
+        "dependabot", "traffic", "deploy_keys", "workflows", "stargazers", "watchers", "referrers", "apps")
+TOUCH_RULES = ("deploy_key.added", "workflow.unknown_actor", "repository.starred", "repository.watched", "app.installed",
+               "collaborator.new", "collaborator.added", "collaborator.invited", "webhook.added", "repository.forked")
+MAX_PEOPLE = 300
 
 
 def sensitive_file(path: str) -> bool:
@@ -81,14 +85,14 @@ class RepoCheck:
     def alert(self, rule: str, event_type: str, severity: Severity, title: str, *, dedupe: str,
               provenance: Provenance = Provenance.CONFIRMED_EVENT, actor: str | None = None,
               evidence: dict | None = None, action: str | None = None, when: datetime | None = None) -> None:
-        key = f"{self.repo.id}:{dedupe}"
+        key = f"{self.repo.id if self.repo else self.acct.id}:{dedupe}"
         if self.db.scalar(select(SecurityAlert.id).where(SecurityAlert.dedupe_key == key).limit(1)):
             return
         ev = dict(evidence or {})
-        ev["repository"] = self.repo.full_name
+        ev["repository"] = self.repo.full_name if self.repo else self.acct.login
         a = SecurityAlert(
             event_uid=f"GSA-{self.now:%Y%m%d}-{secrets.token_hex(3).upper()}", account_id=self.acct.id,
-            repository_id=self.repo.id, rule_id=rule, event_type=event_type, severity=severity,
+            repository_id=self.repo.id if self.repo else None, rule_id=rule, event_type=event_type, severity=severity,
             provenance=provenance, title=title[:300], actor_login=actor, evidence=ev,
             recommended_action=action, status=AlertStatus.OPEN, dedupe_key=key, occurred_at=when or self.now)
         self.db.add(a)
@@ -100,7 +104,7 @@ class RepoCheck:
             created_at=self.now))
         append_audit(self.db, action="alert.created", entity_type="security_alert", entity_id=str(a.id),
                      account_id=self.acct.id, details={"rule": rule, "severity": severity.value,
-                                                       "repository": self.repo.full_name})
+                                                       "repository": self.repo.full_name if self.repo else self.acct.login})
         self.raised += 1
 
     # ---- checks ---------------------------------------------------------------------------
@@ -361,12 +365,119 @@ class RepoCheck:
                                          "note": "aggregate counts only; GitHub does not reveal who cloned"},
                                action="If this repo is private, check the access list and token usage.")
 
+    def deploy_keys(self) -> None:
+        data = self.attempt("deploy_keys", lambda: list(self.c.paginate(f"{self.path}/keys")))
+        if data is None:
+            return
+        ids = sorted(k["id"] for k in data)
+        old = self.snap["state"].get("deploy_keys") or []
+        if self.first("deploy_keys", ids):
+            return
+        for k in data:
+            if k["id"] not in old:
+                self.alert("deploy_key.added", "deploy_key_added", Severity.HIGH,
+                           f"New deploy key '{k.get('title', '?')}' on {self.repo.full_name}"
+                           + (" (read-only)" if k.get("read_only") else " (can WRITE)"), dedupe=f"key:{k['id']}",
+                           evidence={"title": k.get("title"), "read_only": k.get("read_only")},
+                           action="A deploy key lets a server or script access this repo with no login. Delete it if you did not add it.")
+
+    def workflows(self) -> None:
+        data = self.attempt("workflows", lambda: self.c.get(f"{self.path}/actions/runs", per_page=30))
+        if data is None:
+            return
+        runs = (data or {}).get("workflow_runs", [])
+        last = int(self.snap["state"].get("workflows", 0) or 0)
+        if self.first("workflows", max([r["id"] for r in runs] + [last])):
+            return
+        known = {self.acct.login.lower()} | {k.lower() for k in (self.snap["state"].get("collaborators") or {})}
+        for r in runs:
+            if r["id"] <= last:
+                continue
+            actor = ((r.get("triggering_actor") or r.get("actor") or {}).get("login") or "unknown")
+            if actor.lower() in known:
+                continue
+            self.alert("workflow.unknown_actor", "automation_run", Severity.MEDIUM,
+                       f"Automation ran in {self.repo.full_name}: '{r.get('name')}' by '{actor}' ({r.get('event')})",
+                       dedupe=f"run:{r['id']}", actor=actor, provenance=Provenance.SUSPICIOUS_INDICATOR,
+                       evidence={"workflow": r.get("name"), "event": r.get("event"), "run_id": r["id"]},
+                       action="Not you or a known collaborator. Check the workflow and who can trigger it (forks, bots, schedules).")
+
+    def _people(self, cap: str, path: str, rule: str, verb: str) -> None:
+        data = self.attempt(cap, lambda: list(islice(self.c.paginate(f"{self.path}/{path}"), MAX_PEOPLE)))
+        if data is None:
+            return
+        cur = sorted(u["login"] for u in data if u.get("login"))
+        old = set(self.snap["state"].get(cap) or [])
+        if self.first(cap, cur):
+            return
+        for login in cur:
+            if login not in old:
+                self.alert(rule, f"repository_{verb}", Severity.INFO, f"'{login}' {verb} {self.repo.full_name}",
+                           dedupe=f"{verb}:{login}", actor=login,
+                           action="Informational: a person showed interest in this repository.")
+
+    def stargazers(self) -> None:
+        self._people("stargazers", "stargazers", "repository.starred", "starred")
+
+    def watchers(self) -> None:
+        self._people("watchers", "subscribers", "repository.watched", "watched")
+
+    def referrers(self) -> None:
+        if self.repo.is_archived:
+            return
+        ref = self.attempt("referrers", lambda: self.c.get(f"{self.path}/traffic/popular/referrers"))
+        paths = self.attempt("referrers", lambda: self.c.get(f"{self.path}/traffic/popular/paths"))
+        if ref is None or paths is None:
+            return
+        self.snap["referrers"] = [{"referrer": r["referrer"], "count": r["count"], "uniques": r["uniques"]} for r in ref[:10]]
+        self.snap["paths"] = [{"path": x["path"], "count": x["count"], "uniques": x["uniques"]} for x in paths[:10]]
+
     def run(self) -> None:
         for step in (self.events, self.head, self.protection, self.collaborators, self.webhooks,
-                     self.secret_scanning, self.dependabot, self.traffic):
+                     self.secret_scanning, self.dependabot, self.traffic, self.deploy_keys, self.workflows,
+                     self.stargazers, self.watchers, self.referrers):
             step()
         self.snap["checked_at"] = _now_iso(self.now)
         self.repo.config_snapshot = self.snap                     # new dict object => change is persisted
+
+
+class AcctCheck(RepoCheck):
+    """Account/organization-level signals (no repository)."""
+
+    def __init__(self, db: Session, client: GitHubClient, acct: GithubAccount, now: datetime):
+        self.db, self.c, self.acct, self.repo, self.now = db, client, acct, None, now
+        self.snap = {"state": {}, "unavail": {}}
+        self.raised = 0
+        self.path = ""
+
+    def apps(self, state: dict) -> None:
+        self.snap = state
+        path = "/user/installations" if self.acct.type.value == "user" else f"/orgs/{self.acct.login}/installations"
+
+        def fn():
+            d = self.c.get(path, per_page=100)
+            return (d or {}).get("installations", [])
+        found = self.attempt("apps", fn)
+        if found is None:
+            return
+        old = {i.external_id: i for i in self.db.scalars(select(Integration).where(
+            Integration.account_id == self.acct.id, Integration.kind == "github_app"))}
+        baseline = not old and "apps" not in state["state"]
+        state["state"]["apps"] = True
+        for inst in found:
+            xid = str(inst["id"])
+            if xid in old:
+                old[xid].last_seen_at, old[xid].removed_at = self.now, None
+                continue
+            name = inst.get("app_slug") or "app"
+            self.db.add(Integration(account_id=self.acct.id, kind="github_app", external_id=xid, name=name,
+                                    permissions=inst.get("permissions"), repository_selection=inst.get("repository_selection"),
+                                    first_seen_at=self.now, last_seen_at=self.now))
+            if not baseline:
+                self.alert("app.installed", "app_installed", Severity.HIGH,
+                           f"GitHub App '{name}' installed on {self.acct.login}", dedupe=f"app:{xid}",
+                           evidence={"app": name, "repositories": inst.get("repository_selection")},
+                           action="Apps can read or change your code. Uninstall it in Settings → Applications if unexpected.")
 
 
 def run_monitoring(db: Session, conn: GithubConnection, client: GitHubClient, *, first_sync: bool = False,
@@ -404,6 +515,20 @@ def run_monitoring(db: Session, conn: GithubConnection, client: GitHubClient, *,
                              f"New repository detected: {name}", dedupe="created",
                              action="Confirm this repository is yours; it is now monitored automatically.")
                     raised += rc.raised
+
+        for acct in accts.values():
+            ac = AcctCheck(db, client, acct, now)
+            pol = dict(acct.default_repo_policy or {})
+            state = dict(pol.get("_monitor") or {"state": {}, "unavail": {}})
+            try:
+                ac.apps(state)
+            except RateLimitExceeded:
+                break
+            except GitHubError:
+                pass
+            pol["_monitor"] = ac.snap
+            acct.default_repo_policy = pol
+            raised += ac.raised
 
         for repo in repos:
             if client.rate.remaining is not None and client.rate.remaining < MIN_RATE_LEFT:

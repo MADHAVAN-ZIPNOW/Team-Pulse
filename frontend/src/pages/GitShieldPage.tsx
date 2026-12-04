@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, type GsAccount, type GsAccessRequest, type GsAlert, type GsRepo, type GsStatus } from "../lib/api";
+import { api, type GsAccount, type GsAccessRequest, type GsAlert, type GsActivity, type GsTouches, type GsRepo, type GsStatus } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
 import { Badge, ErrorState, Spinner } from "../components/common";
 import { Pager } from "../components/Pager";
@@ -158,13 +158,15 @@ function Dashboard({ s, reload }: { s: GsStatus; reload: () => void }) {
   const panels: ReactNode[] = [
     <OverviewPanel key="o" s={s} accounts={accounts.data?.items ?? []} />,
     <AlertsPanel key="al" owner={owner} refreshKey={s.metrics?.lastCheckedAt ?? ""} onChanged={reload} />,
+    <TouchesPanel key="t" refreshKey={s.metrics?.lastCheckedAt ?? ""} />,
     <HealthPanel key="h" s={s} />,
     <ReposPanel key="r" total={t.repositories} />,
     <AccountsPanel key="a" accounts={accounts.data?.items ?? null} error={accounts.error} />,
     <AccessPanel key="x" owner={owner} onChanged={reload} />,
+    ...(owner ? [<ActivityPanel key="act" refreshKey={`${pending}-${s.lastSync?.finishedAt ?? ""}`} />] : []),
     <CoveragePanel key="c" />,
   ];
-  const titles = ["Overview", `Alerts${m && m.alerts.open ? ` (${m.alerts.open})` : ""}`, "Connection & traffic", "Repositories", "Accounts & organizations", owner ? `Access requests${pending ? ` (${pending})` : ""}` : "Access", "What GIT SHIELD can see"];
+  const titles = ["Overview", `Alerts${m && m.alerts.open ? ` (${m.alerts.open})` : ""}`, "Who touched my GitHub", "Connection & traffic", "Repositories", "Accounts & organizations", owner ? `Access requests${pending ? ` (${pending})` : ""}` : "Access", ...(owner ? ["Dashboard activity"] : []), "What GIT SHIELD can see"];
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden p-4">
@@ -273,6 +275,70 @@ function AlertsPanel({ owner, refreshKey, onChanged }: { owner: boolean; refresh
             {items.length > rows && <li className="text-xs text-slate-500">+{items.length - rows} more (make the window taller to see them)</li>}
           </ul>}
         {err && <p role="alert" className="mt-1 text-xs text-red-300">{err}</p>}
+      </Panel>
+    </div>
+  );
+}
+
+const TOUCH_LABEL: Record<string, string> = {
+  "deploy_key.added": "Deploy key", "workflow.unknown_actor": "Automation run", "app.installed": "App installed", "repository.starred": "Starred",
+  "repository.watched": "Watching", "collaborator.new": "Collaborator", "collaborator.added": "Collaborator", "collaborator.invited": "Invitation",
+  "webhook.added": "Webhook", "repository.forked": "Fork",
+};
+const TOUCH_CAPS: [string, string][] = [["apps", "Apps"], ["deploy_keys", "Deploy keys"], ["workflows", "Automation runs"], ["stargazers", "Stars"], ["watchers", "Watchers"], ["referrers", "Referrers"]];
+
+function TouchesPanel({ refreshKey }: { refreshKey: string }) {
+  const [ref, h] = useHeight();
+  const t = useAsync<GsTouches>(() => api.gsTouches(), [refreshKey]);
+  const rows = fit(h, 120, 34, 2, 12);
+  const d = t.data;
+  return (
+    <div ref={ref} className="h-full min-h-0">
+      <div className="grid h-full min-h-0 grid-cols-1 gap-3 md:grid-cols-[3fr_2fr]">
+        <Panel title="People and automation that touched your GitHub" right={<span className="text-xs text-slate-500">newest first</span>}>
+          {t.error ? <ErrorState message={t.error} onRetry={t.reload} /> : !d ? <Spinner /> : d.events.length === 0
+            ? <p className="text-sm text-slate-300">Nothing new seen. This lists new collaborators, invitations, deploy keys, installed apps, automation runs by someone else, stars, watchers, forks and webhooks.</p>
+            : <ul className="min-h-0 flex-1 space-y-1 overflow-hidden">
+              {d.events.slice(0, rows).map((e) => (
+                <li key={e.id} className="flex items-center gap-2 rounded border border-slate-800 px-2.5 py-1">
+                  <Badge tone={e.severity === "high" || e.severity === "critical" ? "red" : e.severity === "medium" ? "amber" : "sky"}>{TOUCH_LABEL[e.rule] ?? e.rule}</Badge>
+                  <span className="min-w-0 flex-1 truncate text-sm text-slate-200" title={e.title}>{e.title}</span>
+                  <span className="shrink-0 text-xs text-slate-500">{when(e.occurredAt)}</span>
+                </li>))}
+              {d.events.length > rows && <li className="text-xs text-slate-500">+{d.events.length - rows} older</li>}
+            </ul>}
+        </Panel>
+        <Panel title="Where visitors come from (aggregate)">
+          {d && d.referrers.length > 0 ? <ul className="space-y-0.5 text-sm">{d.referrers.slice(0, Math.max(2, Math.floor(rows / 2))).map((r) => <li key={r.name} className="flex justify-between gap-2"><span className="truncate text-slate-200">{r.name}</span><span className="shrink-0 text-slate-500">{r.count} views · {r.uniques} unique</span></li>)}</ul>
+            : <p className="text-sm text-slate-300">Unavailable for this token (needs push access).</p>}
+          <p className="mt-2 text-xs text-slate-500">GitHub never reveals <strong>who</strong> viewed or cloned a repo, only totals and referring sites. Login attempts and token use are only in GitHub → Settings → Security log.</p>
+          {d && <p className="mt-1 line-clamp-2 text-xs text-slate-500">{TOUCH_CAPS.map(([k, n]) => { const c = d.coverage[k]; return `${n}: ${!c || c.checked === 0 ? "not checked yet" : c.unavailable >= c.checked ? "unavailable" : c.unavailable ? "partly" : "ok"}`; }).join(" · ")}</p>}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function ActivityPanel({ refreshKey }: { refreshKey: string }) {
+  const [ref, h] = useHeight();
+  const a = useAsync<{ items: GsActivity[] }>(() => api.gsActivity(), [refreshKey]);
+  const rows = fit(h, 90, 30, 3, 14);
+  const label = (x: GsActivity) => x.action === "gate.denied" ? `tried ${x.what} — blocked` : x.action === "gate.opened" ? "opened GIT SHIELD (locked out)"
+    : x.action === "gate.viewed" ? `viewed ${x.what}` : x.action === "access.requested" ? "asked for access" : x.action.replace("access.", "access ");
+  return (
+    <div ref={ref} className="h-full min-h-0">
+      <Panel title="Who opened this dashboard and what they tried" right={<span className="text-xs text-slate-500">you are not listed</span>}>
+        {a.error ? <ErrorState message={a.error} onRetry={a.reload} /> : !a.data ? <Spinner /> : a.data.items.length === 0
+          ? <p className="text-sm text-slate-300">No one else has opened or probed GIT SHIELD yet.</p>
+          : <ul className="min-h-0 flex-1 space-y-1 overflow-hidden">
+            {a.data.items.slice(0, rows).map((x) => (
+              <li key={x.id} className="flex items-center gap-2 rounded border border-slate-800 px-2.5 py-1 text-sm">
+                <Badge tone={x.action === "gate.denied" ? "red" : x.action === "gate.viewed" ? "green" : "sky"}>{x.action === "gate.denied" ? "Blocked" : x.action === "gate.viewed" ? "Allowed" : "Request"}</Badge>
+                <span className="shrink-0 font-semibold text-slate-200">{x.person ?? "?"}</span>
+                <span className="min-w-0 flex-1 truncate text-slate-400" title={label(x)}>{label(x)}</span>
+                <span className="shrink-0 text-xs text-slate-500">{when(x.at)}</span>
+              </li>))}
+          </ul>}
       </Panel>
     </div>
   );

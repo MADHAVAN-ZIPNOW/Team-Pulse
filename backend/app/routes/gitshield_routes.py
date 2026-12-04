@@ -7,14 +7,18 @@ No GitHub credential is ever returned by these routes.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from ..auth.dependencies import get_current_session, require_same_origin
 from ..config import Settings, get_settings
 from ..gitshield import access
+from ..gitshield.audit import append_audit
+from ..gitshield.models import AuditLog
 from ..gitshield.service import GitShieldService
 from ..services.rate_limit import RateLimiter
 from ..services.session_store import Session
@@ -25,6 +29,27 @@ router = APIRouter(prefix="/api/gitshield", tags=["gitshield"], dependencies=[De
 _sync_limiter = RateLimiter(max_requests=6, window_seconds=60)
 _ask_limiter = RateLimiter(max_requests=5, window_seconds=300)
 _decide_limiter = RateLimiter(max_requests=60, window_seconds=60)
+
+
+_seen: dict[tuple[str, str, str], float] = {}     # (who, action, what) -> last time logged; keeps the log readable
+_MAX_SEEN = 5000
+
+
+def _note(svc: GitShieldService, who: str, action: str, what: str, state: str, every: int = 60) -> None:
+    """Write one activity line (who tried what, and whether they were let in). Repeats inside `every` seconds are merged."""
+    now = time.monotonic()
+    key = (who, action, what)
+    if now - _seen.get(key, -1e9) < every:
+        return
+    if len(_seen) > _MAX_SEEN:
+        _seen.clear()
+    _seen[key] = now
+    try:
+        with svc.db.session() as s:
+            append_audit(s, action=action, actor_type="user", actor_id=who, entity_type="route", entity_id=what[:64],
+                         details={"what": what, "access": state})
+    except Exception:                                    # logging must never break the request
+        pass
 
 
 def _svc(request: Request) -> GitShieldService:
@@ -48,7 +73,11 @@ async def require_access(request: Request, session: Annotated[Session, Depends(g
     """Default deny: only the owner or a person the owner approved gets through."""
     svc = _svc(request)
     state = await asyncio.to_thread(_access_state, svc, session, settings)
+    who = _who(session)
+    if state == "approved":
+        await asyncio.to_thread(_note, svc, who, "gate.viewed", f"{request.method} {request.url.path}", state)
     if state not in ("owner", "approved"):
+        await asyncio.to_thread(_note, svc, who, "gate.denied", f"{request.method} {request.url.path}", state)
         raise HTTPException(status_code=403, detail="The owner has not allowed you to open GIT SHIELD yet.",
                             headers={"X-Access": state})
     return state
@@ -140,6 +169,7 @@ async def status(request: Request, session: Annotated[Session, Depends(get_curre
         return {"configured": bool(settings.git_token), "enabled": settings.gitshield_enabled, "available": False}
     state = await asyncio.to_thread(_access_state, svc, session, settings)
     if state not in ("owner", "approved"):                  # nothing about the repositories is revealed
+        await asyncio.to_thread(_note, svc, _who(session), "gate.opened", "opened the GIT SHIELD page (locked)", state, 600)
         return {"available": True, "access": state, "ownerConfigured": bool(settings.admin_users)}
     data = await asyncio.to_thread(svc.status)
 
@@ -197,6 +227,26 @@ async def update_alert(alert_id: str, body: AlertBody, request: Request,
         return await asyncio.to_thread(_svc(request).set_alert_status, alert_id, body.status, _who(session))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/touches", dependencies=[Depends(require_access)])
+async def touches(request: Request) -> dict[str, Any]:
+    return await asyncio.to_thread(_svc(request).touches)
+
+
+@router.get("/activity", dependencies=[Depends(require_owner)])
+async def activity(request: Request, limit: int = Query(default=60, ge=1, le=200)) -> dict[str, Any]:
+    """Owner only: who opened GIT SHIELD, what they tried, and whether the gate let them in."""
+    svc = _svc(request)
+
+    def _go() -> list[dict[str, Any]]:
+        with svc.db.session() as s:
+            rows = s.scalars(select(AuditLog).where(AuditLog.action.like("gate.%") | AuditLog.action.like("access.%"))
+                             .order_by(AuditLog.id.desc()).limit(limit)).all()
+            return [{"id": r.id, "at": r.occurred_at.isoformat(), "person": r.actor_id, "action": r.action,
+                     "what": (r.details or {}).get("what"), "access": (r.details or {}).get("access")} for r in rows]
+
+    return {"items": await asyncio.to_thread(_go)}
 
 
 @router.post("/sync", dependencies=[Depends(require_owner), Depends(require_same_origin)])

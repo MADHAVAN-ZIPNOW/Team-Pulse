@@ -235,7 +235,7 @@ alerts** (recommendations only, nothing is changed on GitHub) on: repository mad
 deletes, force pushes / history rewrites, sensitive file names committed (names only, contents never read), changed CI workflows, branch
 protection removed, new collaborators / invitations / admin promotions, new or changed webhooks, forks, clone spikes, and GitHub's own
 secret-scanning and Dependabot alerts (the secret value is never stored). It also tracks token expiry and the API rate limit. The owner
-can resolve an alert or mark it "not a threat" (audited). See `docs/gitshield/ARCHITECTURE.md`.
+can resolve an alert or mark it "not a threat" (audited). A **Who touched my GitHub** panel lists new collaborators, invitations, deploy keys, installed apps, workflow runs by someone else, stars, watchers and forks, plus referring sites (aggregate); GitHub never reveals who viewed or cloned a repo. A **Dashboard activity** panel (owner only) logs who opened or probed this dashboard and was blocked. See `docs/gitshield/ARCHITECTURE.md`.
 
 What it cannot do, and says so on screen: GitHub only gives *aggregate* clone and view totals (never who), so it cannot identify or stop
 anonymous visitors of a **public** repository, and the access gate protects this dashboard, not GitHub itself. Checks GitHub refuses for
