@@ -20,7 +20,7 @@ from .auth.microsoft_auth import MicrosoftAuth
 from .azure_devops.client import AzureDevOpsError
 from .claude.claude_code_service import ClaudeCodeService
 from .config import Settings, get_settings
-from .routes import auth_routes, az_routes, azure_routes, chat_routes, automation_routes, claude_routes, gitshield_routes, meeting_routes, radar_routes, trends_routes
+from .routes import auth_routes, az_routes, file_routes, azure_routes, chat_routes, automation_routes, claude_routes, gitshield_routes, meeting_routes, radar_routes, trends_routes
 from .services.claude_switcher import AccountSwitcher
 from .services.claude_usage import ClaudeUsage, LimitsCache
 from .services.usage_sheet import UsageSheet
@@ -51,6 +51,11 @@ _global_limiter = RateLimiter(max_requests=240, window_seconds=60)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    try:  # Linux: other programs run by this user (Claude-made scripts) can no longer read this process's environment/memory
+        import ctypes
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)   # PR_SET_DUMPABLE = 0
+    except Exception:  # noqa: BLE001
+        pass
     if missing := settings.missing_auth_config():
         logger.warning("Missing configuration: %s (sign-in will not work until set in .env)", ", ".join(missing))
     if not settings.local_repo_path:
@@ -233,6 +238,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_routes.router)
     app.include_router(azure_routes.router, dependencies=[Depends(get_current_session)])
     app.include_router(chat_routes.router)
+    app.include_router(file_routes.router)
     app.include_router(claude_routes.router)
     app.include_router(az_routes.router)
     app.include_router(trends_routes.router)

@@ -16,3 +16,9 @@ edge-tts>=7.0       # Claude's Tamil and English voice for the talking orb
 tzdata
 SQLAlchemy>=2.0.36   # GIT SHIELD tables (Postgres via DATABASE_URL, SQLite file locally)
 alembic>=1.14        # GIT SHIELD schema migrations (run automatically at start-up)
+python-pptx>=1.0
+python-docx>=1.1
+openpyxl>=3.1
+XlsxWriter>=3.2
+reportlab>=4.2
+matplotlib>=3.9

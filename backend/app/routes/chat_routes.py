@@ -91,7 +91,7 @@ async def ask(
     az = None
     if settings.az_enabled and session.az_dir and session.az_user:  # az_user is set once az sign-in is verified
         az = AzContext(config_dir=session.az_dir, org=org, policy=settings.az_policy)
-    server, tool_names = build_azure_server(client, org, project, repo)
+    server, tool_names = build_azure_server(client, org, project, repo, owner=session.user.email or session.user.name)
     service: ClaudeCodeService = request.app.state.claude
     label = account_label(session, settings, active)
     sink: dict = {}

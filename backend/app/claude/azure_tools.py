@@ -136,6 +136,7 @@ def build_tools(
     organization: str,
     default_project: str,
     default_repository: str | None,
+    owner: str | None = None,
 ) -> list[Any]:
     settings = get_settings()
     pr_reads: dict[int, dict[str, Any]] = {}  # per PR: which changed files Claude has read so far
@@ -552,10 +553,45 @@ def build_tools(
             return _text(f"{name} ({len(data) // 1024} KB) cannot be read as text.", True)
         return _text(f"{name} ({doc[0]}):" + chr(10) + doc[1], limit=80_000)
 
+    @tool(
+        "make_file",
+        "Create a real file for the person (PowerPoint .pptx, Word .docx, Excel .xlsx, PDF, CSV, chart image ...). Write a short Python "
+        "script that SAVES the file(s) into the CURRENT folder with a plain file name (e.g. prs.save('Sprint_4_Report.pptx')). The server "
+        "installs any missing library by itself (python-pptx, python-docx, openpyxl, reportlab, matplotlib ... are usually present); "
+        "name extra ones in 'packages'. The script has NO network, system or environment access and cannot read other paths: fetch "
+        "the data FIRST with the other tools, then put the real numbers into the script. Never invent numbers: if something is not "
+        "in Azure DevOps, write 'Not available' / 'Assumed' on the slide. Returns a download link: give it to the person.",
+        _schema(
+            {
+                "code": ("string", "Complete Python script that writes the file(s) to the current folder"),
+                "packages": ("array", "Optional extra PyPI packages to install first, e.g. ['python-pptx']"),
+            },
+            ["code"],
+        ),
+    )
+    @guarded
+    async def make_file(args: dict[str, Any]) -> dict[str, Any]:
+        import asyncio
+
+        from ..services.file_maker import FileMakerError, make_files
+
+        if not owner:
+            return _text("Making files needs a signed-in person.", True)
+        pk = [str(x) for x in (args.get("packages") or [])][:8]
+        try:
+            files, installed = await asyncio.to_thread(make_files, owner, str(args.get("code") or ""), pk)
+        except FileMakerError as exc:
+            return _text(str(exc), True)
+        lines = [f"- [{f.name}](/api/files/{f.id}) ({f.size // 1024 or 1} KB)" for f in files]
+        note = f"\n(Installed by itself: {', '.join(installed)})" if installed else ""
+        return _text("File ready. Give the person these download links (kept for 24 hours):\n" + "\n".join(lines) + note)
+
     tools = [
         list_projects, list_repositories, list_branches, list_files, get_file, list_pull_requests,
         get_pull_request, get_pr_file_diff, get_pr_attachment, search_work_items, get_work_item, get_attachment,
     ]
+    if owner:
+        tools.append(make_file)
     return tools
 
 
@@ -564,8 +600,9 @@ def build_azure_server(
     organization: str,
     default_project: str,
     default_repository: str | None,
+    owner: str | None = None,
 ) -> tuple[McpSdkServerConfig, list[str]]:
-    tools = build_tools(client, organization, default_project, default_repository)
+    tools = build_tools(client, organization, default_project, default_repository, owner)
     server = create_sdk_mcp_server(name=SERVER_NAME, version="1.0.0", tools=tools)
     return server, [f"mcp__{SERVER_NAME}__{t.name}" for t in tools]
 

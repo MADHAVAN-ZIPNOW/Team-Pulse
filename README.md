@@ -245,3 +245,14 @@ owner. Own secret scanning (Gitleaks), automatic response actions and notificati
 
 Code: `backend/app/gitshield/`, `backend/app/routes/gitshield_routes.py`, `frontend/src/pages/GitShieldPage.tsx`; tests `backend/tests/test_gitshield_*.py`
 (`GITSHIELD_TEST_PG_URL=postgresql://... pytest` also runs the Postgres-only checks).
+
+## Claude can make files (PowerPoint, Word, Excel, PDF, charts)
+In the chat, ask e.g. *"make a Sprint 5 planning report like Sprint 4"*. Claude reads the real data with its Azure tools, writes a short
+Python script, and the `make_file` tool runs it and gives you a download link (kept 24 hours, only you can open it). If a library is
+missing the server installs it by itself (PyPI binary wheels only, validated names) and runs the script again.
+
+How it is contained (best effort, **not a security sandbox**): the script is checked first (no network, subprocess, `eval/exec`,
+environment, or paths outside its own folder), runs in an empty folder with a scrubbed environment, a 120 s limit and a size limit, and
+the server process is made non-dumpable so the script cannot read its environment. Scripts still run as the app's OS user, so keep
+`ADMIN_EMAILS`/sign-in restricted to people you trust. Code: `backend/app/services/file_maker.py`.
+
