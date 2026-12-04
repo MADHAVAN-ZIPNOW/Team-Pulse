@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, type AskScope } from "../lib/api";
+import { api, type AskProgress, type AskScope } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
 import { ErrorState, MsLogo } from "./common";
 import { ModelPicker } from "./ModelPicker";
@@ -28,12 +28,6 @@ const PROJECT_SUGGESTIONS: Suggestion[] = [
   { icon: "📋", title: "Open work items", text: "Summarize the open work items" },
   { icon: "📦", title: "Repositories", text: "Which repositories are in this project?" },
   { icon: "🖼️", title: "Screenshots", text: "Which work items have attachments or screenshots?" },
-];
-const STAGES = [
-  "Reading your Azure DevOps…",
-  "Opening pull requests, files and attachments…",
-  "Comparing code and checking risks…",
-  "Writing the answer…",
 ];
 const MAX_LEN = 2000;
 
@@ -108,29 +102,51 @@ export function MsLoader({ size = 26 }: { size?: number }) {
   );
 }
 
-function Thinking({ startedAt }: { startedAt: number }) {
+function Thinking({ startedAt, question, progressId }: { startedAt: number; question: string; progressId: string }) {
   const [now, setNow] = useState(Date.now());
+  const [prog, setProg] = useState<AskProgress | null>(null);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+  useEffect(() => {  // the REAL steps Claude is taking, read from the server every second
+    let stop = false;
+    const tick = async () => {
+      try { const p = await api.askProgress(progressId); if (!stop) setProg(p); } catch { /* not started yet */ }
+    };
+    void tick();
+    const t = setInterval(tick, 1000);
+    return () => { stop = true; clearInterval(t); };
+  }, [progressId]);
   const secs = Math.floor((now - startedAt) / 1000);
-  const current = Math.min(Math.floor(secs / 8), STAGES.length - 1);
+  const steps = prog?.steps ?? [];
+  const shown = steps.slice(-7);
+  const hidden = steps.length - shown.length;
+  const allDone = steps.length > 0 && steps.every((x) => x.state !== "running");
+  const topic = question.length > 70 ? `${question.slice(0, 69)}…` : question;
   return (
     <div className="flex gap-3" role="status">
       <span className="flex h-7 w-7 shrink-0 items-center justify-center"><MsLoader /></span>
       <div className="min-w-0 flex-1">
         <ul className="space-y-1 text-sm">
-          {STAGES.slice(0, current + 1).map((s, i) => (
-            <li key={s} className={i === current ? "font-medium text-slate-200" : "text-slate-500"}>
-              <span className="mr-2 inline-block w-3 text-center">{i === current ? "›" : "✓"}</span>
-              {s}
-              {i === current && <span className="ml-2 text-xs font-normal text-slate-600">{secs}s</span>}
+          <li className="text-slate-500"><span className="mr-2 inline-block w-3 text-center">{steps.length ? "✓" : "›"}</span>Working on: “{topic}”</li>
+          {hidden > 0 && <li className="text-xs text-slate-600">… {hidden} earlier step{hidden > 1 ? "s" : ""} done</li>}
+          {shown.map((st) => (
+            <li key={st.id} className={st.state === "running" ? "font-medium text-slate-200" : st.state === "failed" ? "text-amber-600" : "text-slate-500"}>
+              <span className="mr-2 inline-block w-3 text-center">{st.state === "running" ? "›" : st.state === "failed" ? "!" : "✓"}</span>
+              {st.label}{st.state === "failed" ? " (could not do this, trying another way)" : ""}
+              {st.state === "running" && <span className="ml-2 text-xs font-normal text-slate-600">{secs}s</span>}
             </li>
           ))}
+          {(prog?.writing || (allDone && steps.length > 0)) && (
+            <li className="font-medium text-slate-200"><span className="mr-2 inline-block w-3 text-center">›</span>{prog?.writing ? "Writing the answer…" : "Thinking about what it found…"}<span className="ml-2 text-xs font-normal text-slate-600">{secs}s</span></li>
+          )}
+          {steps.length === 0 && (
+            <li className="font-medium text-slate-200"><span className="mr-2 inline-block w-3 text-center">›</span>Starting Claude…<span className="ml-2 text-xs font-normal text-slate-600">{secs}s</span></li>
+          )}
         </ul>
         <div className="ms-bar mt-3 h-[3px] w-full max-w-xs overflow-hidden rounded-full bg-slate-800" aria-hidden />
-        {secs > 20 && <p className="mt-2 text-xs text-slate-600">Big reviews can take a few minutes. You can keep this page open.</p>}
+        {secs > 20 && <p className="mt-2 text-xs text-slate-600">Big questions can take a few minutes. You can keep this page open.</p>}
       </div>
     </div>
   );
@@ -141,6 +157,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
+  const [progressId, setProgressId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showAccounts, setShowAccounts] = useState(false);
   const [modelChoice, setModelChoice] = useState(() => { try { return localStorage.getItem("pra_model") ?? ""; } catch { return ""; } });
@@ -192,10 +209,14 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     setInput("");
     mic.stop();
     voice.stop();
+    const pid = crypto.randomUUID();
+    setProgressId(pid);
     setStartedAt(Date.now());
     setBusy(true);
     try {
-      const res = await api.ask(scope, prId, q, model);
+      const prior = addUserMessage ? messages : messages.slice(0, -1);
+      const history = prior.slice(-10).map((x) => ({ role: x.role, text: x.text.slice(0, 2500) }));   // what was said so far
+      const res = await api.ask(scope, prId, q, model, pid, history);
       const note = res.contextTruncated
         ? `Analyzed ${res.filesAnalyzed} of ${res.filesTotal} changed files (some content was truncated).`
         : undefined;
@@ -305,7 +326,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
                 </div>
               ),
             )}
-            {busy && <Thinking startedAt={startedAt} />}
+            {busy && <Thinking startedAt={startedAt} question={lastQuestion ?? ""} progressId={progressId} />}
             {error && (
               <div className="space-y-2">
                 <ErrorState message={error} onRetry={lastQuestion ? () => send(lastQuestion, false) : undefined} />

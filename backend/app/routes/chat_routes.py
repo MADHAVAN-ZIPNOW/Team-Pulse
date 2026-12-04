@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -12,6 +13,7 @@ from ..services.az_policy import AzContext
 from ..azure_devops import models as m
 from ..azure_devops.client import AzureDevOpsClient
 from ..claude.azure_tools import build_azure_server
+from ..claude.progress import ProgressStore
 from ..claude.claude_code_service import ClaudeCodeError, ClaudeCodeService
 from ..config import Settings, get_settings
 from ..schemas.ask import AskRequest, AskResponse
@@ -34,6 +36,24 @@ def scope_description(body: AskRequest) -> str:
         "</azure_devops_scope>",
     ]
     return "\n".join(lines)
+
+
+def _progress_store(request: Request) -> ProgressStore:
+    store = getattr(request.app.state, "ask_progress", None)
+    if store is None:
+        store = request.app.state.ask_progress = ProgressStore()
+    return store
+
+
+@router.get("/ask/progress/{progress_id}", dependencies=[Depends(get_current_session)])
+async def ask_progress(progress_id: str, request: Request, session: Annotated[Session, Depends(get_current_session)]) -> dict:
+    """What Claude is really doing for the question that is running now (only for the person who asked)."""
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", progress_id):
+        raise HTTPException(status_code=404, detail="No such question.")
+    data = _progress_store(request).get(session.user.email or session.user.name, progress_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="No such question.")
+    return data
 
 
 @router.post(
@@ -95,6 +115,9 @@ async def ask(
     service: ClaudeCodeService = request.app.state.claude
     label = account_label(session, settings, active)
     sink: dict = {}
+    who = session.user.email or session.user.name
+    store = _progress_store(request)
+    cb = store.begin(who, body.progress_id) if body.progress_id else None
     async def _go(token: str | None) -> str:
         return await service.ask(
             body.question, context_text, mcp_server=server, azure_tools=tool_names, review_mode=pr_id is not None,
@@ -102,6 +125,8 @@ async def ask(
             az=az,
             model=body.model or settings.claude_models[0][0],
             usage_sink=sink,
+            progress=cb,
+            history=[(t.role, t.text) for t in body.history[-10:]],
         )
 
     try:

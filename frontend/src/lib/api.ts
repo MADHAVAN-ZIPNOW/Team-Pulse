@@ -200,6 +200,7 @@ export interface GsAlert {
   id: string; uid: string; title: string; severity: "info" | "low" | "medium" | "high" | "critical"; provenance: string; status: string; rule: string;
   repository: string | null; actor: string | null; recommendedAction: string | null; occurredAt: string | null; evidence: Record<string, unknown>;
 }
+export interface AskProgress { steps: { id: string; label: string; state: "running" | "done" | "failed" }[]; writing: boolean; finished: boolean }
 export interface GsTouches {
   events: { id: string; title: string; rule: string; severity: GsAlert["severity"]; actor: string | null; status: string; occurredAt: string | null; repository: string | null }[];
   referrers: { name: string; count: number; uniques: number }[]; paths: { name: string; count: number; uniques: number }[];
@@ -384,10 +385,11 @@ export const api = {
   commits: (id: number, r: PrRef) => request<Commit[]>(prPath(id, r, "/commits")),
   comments: (id: number, r: PrRef) => request<CommentThread[]>(prPath(id, r, "/comments")),
   /** Ask about a PR (repository + pullRequestId), a repository, or the whole project. */
-  ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string) =>
+  askProgress: (id: string) => request<AskProgress>(`/api/ask/progress/${id}`),
+  ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = []) =>
     request<AskResponse>("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...scope, pullRequestId: pullRequestId ?? undefined, question, model: model || undefined }),
+      body: JSON.stringify({ ...scope, pullRequestId: pullRequestId ?? undefined, question, model: model || undefined, progressId, history }),
     }),
 };

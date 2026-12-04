@@ -10,6 +10,11 @@ from .common import CamelModel, NameStr, OrgStr
 QuestionStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 
+class HistoryTurn(CamelModel):
+    role: Annotated[str, StringConstraints(pattern=r"^(user|assistant)$")]
+    text: Annotated[str, StringConstraints(max_length=3000)]
+
+
 class AskRequest(CamelModel):
     """Ask about a pull request (repository + pullRequestId), a repository, or the whole project."""
 
@@ -21,6 +26,8 @@ class AskRequest(CamelModel):
     pull_request_id: int | None = Field(default=None, ge=1, le=2_147_483_647)
     question: QuestionStr
     model: str | None = Field(default=None, max_length=64)  # one of the ids from GET /api/claude/models
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=12)  # the conversation so far, so short follow-ups make sense
+    progress_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")  # lets the chat show live progress
 
     @model_validator(mode="after")
     def _pr_needs_repository(self) -> "AskRequest":
