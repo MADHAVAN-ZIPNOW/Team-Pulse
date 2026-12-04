@@ -34,7 +34,14 @@ IMG_SRC_RE = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.IGNORECASE)
 WORK_ITEM_FIELDS = [
     "System.Id", "System.WorkItemType", "System.Title", "System.State", "System.AssignedTo",
     "System.ChangedDate", "System.TeamProject", "System.Tags", "System.IterationPath",
+    "Microsoft.VSTS.Scheduling.OriginalEstimate", "Microsoft.VSTS.Scheduling.CompletedWork",
+    "Microsoft.VSTS.Scheduling.RemainingWork", "Microsoft.VSTS.Scheduling.StoryPoints",
 ]
+HOURS = (("OriginalEstimate", "estimate"), ("CompletedWork", "completed"), ("RemainingWork", "remaining"))
+
+
+def _hours(f: dict[str, Any]) -> dict[str, float | None]:
+    return {label: f.get(f"Microsoft.VSTS.Scheduling.{key}") for key, label in HOURS}
 
 
 def _text(value: str, error: bool = False, limit: int = MAX_TEXT_CHARS) -> dict[str, Any]:
@@ -374,13 +381,15 @@ def build_tools(
     @tool(
         "search_work_items",
         "Find work items (tasks, bugs, user stories...) in the selected project. Provide filters, or a full WIQL query "
-        "(read-only). Returns id, type, state, title, assignee. Use get_work_item for details and images.",
+        "(read-only). Returns id, type, state, title, assignee and hours (estimate / completed / remaining) per item, plus hour totals per person. "
+        "To total someone's hours in a sprint, filter by assigned_to and iteration (all states, e.g. state=ANY). Use get_work_item for details and images.",
         _schema(
             {
                 "state": ("string", "e.g. Active, New, Closed. Omit for all non-closed items"),
                 "work_item_type": ("string", "e.g. Task, Bug, User Story"),
                 "assigned_to": ("string", "Display name/email, or @Me"),
                 "text": ("string", "Words contained in the title"),
+                "iteration": ("string", "Sprint/iteration path, e.g. 'Lawyer AI\\Sprint 4' (matches that sprint and anything under it)"),
                 "wiql": ("string", "Advanced: a full WIQL SELECT query (overrides other filters)"),
                 "top": ("integer", "Max results (default 30, max 100)"),
             }
@@ -396,7 +405,9 @@ def build_tools(
                 return _text("wiql must be a SELECT query.", True)
         else:
             clauses = ["[System.TeamProject] = @project"]
-            if args.get("state"):
+            if args.get("state") and str(args["state"]).upper() == "ANY":
+                pass
+            elif args.get("state"):
                 clauses.append(f"[System.State] = '{_wiql_quote(str(args['state']))}'")
             else:
                 clauses.append("[System.State] NOT IN ('Closed', 'Done', 'Removed')")
@@ -405,16 +416,34 @@ def build_tools(
             if args.get("assigned_to"):
                 who = str(args["assigned_to"])
                 clauses.append("[System.AssignedTo] = @Me" if who == "@Me" else f"[System.AssignedTo] CONTAINS '{_wiql_quote(who)}'")
+            if args.get("iteration"):
+                clauses.append(f"[System.IterationPath] UNDER '{_wiql_quote(str(args['iteration']))}'")
             if args.get("text"):
                 clauses.append(f"[System.Title] CONTAINS '{_wiql_quote(str(args['text']))}'")
             wiql = "SELECT [System.Id] FROM WorkItems WHERE " + " AND ".join(clauses) + " ORDER BY [System.ChangedDate] DESC"
         ids = await client.query_work_item_ids(organization, project, wiql, top)
         items = await client.get_work_items(organization, ids, WORK_ITEM_FIELDS)
         lines = []
+        totals: dict[str, dict[str, float]] = {}
         for w in items:
             f = w.get("fields") or {}
             who = (f.get("System.AssignedTo") or {}).get("displayName", "unassigned") if isinstance(f.get("System.AssignedTo"), dict) else "unassigned"
-            lines.append(f"#{w['id']} [{f.get('System.WorkItemType')}/{f.get('System.State')}] {f.get('System.Title')} - {who}")
+            h = _hours(f)
+            tot = totals.setdefault(who, {"estimate": 0.0, "completed": 0.0, "remaining": 0.0, "items": 0.0, "with_hours": 0.0})
+            tot["items"] += 1
+            if any(v is not None for v in h.values()):
+                tot["with_hours"] += 1
+            for k, v in h.items():
+                tot[k] += float(v or 0)
+            shown = ", ".join(f"{k} {v:g}h" for k, v in h.items() if v is not None) or "no hours set"
+            lines.append(f"#{w['id']} [{f.get('System.WorkItemType')}/{f.get('System.State')}] {f.get('System.Title')} - {who} ({shown})")
+        if lines:
+            lines.append("\nHOURS TOTALS (only items that have hours filled in count; items without hours add 0):")
+            for who, t in totals.items():
+                lines.append(f"- {who}: estimate {t['estimate']:g}h, completed {t['completed']:g}h, remaining {t['remaining']:g}h "
+                             f"({int(t['with_hours'])} of {int(t['items'])} items have hours)")
+            if len(ids) >= top:
+                lines.append(f"NOTE: result capped at {top} items; raise top (max 100) so the totals are complete.")
         return _text("\n".join(lines) or "No matching work items.")
 
     @tool(
@@ -439,6 +468,7 @@ def build_tools(
             f"#{wid} [{f.get('System.WorkItemType')}] {f.get('System.Title')}",
             f"State: {f.get('System.State')} | Assigned to: {assigned.get('displayName') if isinstance(assigned, dict) else 'unassigned'}",
             f"Project: {project} | Iteration: {f.get('System.IterationPath')} | Tags: {f.get('System.Tags') or '-'}",
+            "Hours: " + (", ".join(f"{k} {v:g}h" for k, v in _hours(f).items() if v is not None) or "none set"),
         ]
         images: dict[str, str] = {}
         for label, raw in html_fields.items():
