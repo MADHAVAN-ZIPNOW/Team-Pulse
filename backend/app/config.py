@@ -127,8 +127,8 @@ def _auth_mode(raw: str) -> str:
 
 
 def _az_policy(raw: str) -> str:
-    value = (raw or "read").strip().lower()
-    return value if value in ("read", "write", "full") else "read"
+    value = (raw or "full").strip().lower()
+    return value if value in ("read", "write", "full") else "full"
 
 
 _LABEL_RE = re.compile(r"^[A-Za-z0-9 ._-]{1,40}$")
@@ -271,7 +271,7 @@ def get_settings() -> Settings:
         shared_claude_tokens=_parse_shared_tokens(os.getenv("SHARED_CLAUDE_TOKENS", "")),
         claude_models=_parse_models(os.getenv("CLAUDE_MODELS", "")),
         az_enabled=_bool("AZ_ENABLED", False) or _auth_mode(os.getenv("AUTH_MODE", "")) == "az_login",
-        az_policy=_az_policy(os.getenv("AZ_POLICY", "read")),
+        az_policy=_az_policy(os.getenv("AZ_POLICY", "full")),
         require_user_claude_token=_bool("REQUIRE_USER_CLAUDE_TOKEN", False),
         admin_users=tuple(u.strip().lower() for u in os.getenv("ADMIN_EMAILS", "").split(",") if u.strip()),
         claude_notify_to=tuple(a.strip() for a in os.getenv("CLAUDE_NOTIFY_TO", "").split(",") if re.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+", a.strip())),

@@ -6,7 +6,9 @@ Claude gets the Azure CLI signed in as the *person asking*. This policy is the g
 Levels (AZ_POLICY):
   read   list / show / query only
   write  read + create / update / add / set-vote / run   (no deletes)
-  full   write + delete / remove / destroy
+  full   everything in the Azure DevOps groups (incl. delete, `az devops invoke`); Azure DevOps still applies the
+         person's own permissions, so Claude can do exactly what that person can, no more.
+Always denied: shell operators, --debug/--verbose (leak tokens), other organizations, login/account/rest/extension.
 """
 from __future__ import annotations
 
@@ -16,10 +18,11 @@ from dataclasses import dataclass
 
 POLICIES = ("read", "write", "full")
 
-# Only the Azure DevOps command groups. Everything else (login, account, ad, role, rest, extension, ...) is denied.
-ALLOWED_GROUPS = {"boards", "repos", "pipelines", "devops"}
-# Inside `az devops`, only read-only project listing is allowed (no invoke/login/configure/user/security/...).
-DEVOPS_ALLOWED = {("devops", "project", "list"), ("devops", "project", "show")}
+# Every Azure DevOps command group. What Claude can do inside them is limited only by what the signed-in person's own
+# account may do (Azure DevOps enforces that). Denied: anything that touches the sign-in itself or can send the person's
+# token elsewhere (login, logout, account, rest, extension, ad, role ...).
+ALLOWED_GROUPS = {"boards", "repos", "pipelines", "devops", "artifacts", "test", "wiki"}
+DEVOPS_DENIED = {"login", "logout", "configure"}   # `az devops login` stores/replaces credentials
 
 READ_VERBS = {"list", "show", "query", "get", "download", "list-definitions", "show-definition"}
 WRITE_VERBS = {"create", "update", "add", "set-vote", "run", "queue"}
@@ -64,8 +67,8 @@ def check_az_command(command: str, org: str, policy: str) -> tuple[bool, str]:
         return False, "Give a full command such as `az boards work-item show --id 1 --org ...`."
     if path[0] not in ALLOWED_GROUPS:
         return False, f"`az {path[0]}` is not allowed. Only az boards, az repos, az pipelines and az devops project are available."
-    if path[0] == "devops" and tuple(path[:3]) not in DEVOPS_ALLOWED:
-        return False, "Only `az devops project list|show` is allowed in the devops group."
+    if path[0] == "devops" and len(path) > 1 and path[1] in DEVOPS_DENIED:
+        return False, f"`az devops {path[1]}` changes the sign-in and is not allowed."
 
     flags = {a.split("=", 1)[0] for a in args if a.startswith("-")}
     if flags & FORBIDDEN_FLAGS:
@@ -79,7 +82,7 @@ def check_az_command(command: str, org: str, policy: str) -> tuple[bool, str]:
     elif verb in WRITE_VERBS:
         if policy == "read":
             return False, f"Changing things is disabled (policy: {describe(policy)}). Tell the user it is not allowed."
-    elif verb not in READ_VERBS:
+    elif verb not in READ_VERBS and policy != "full":
         return False, f"`{' '.join(path)}` is not a recognised read or change command, so it is not allowed."
 
     # Pin the organization so Claude cannot wander into other organizations.

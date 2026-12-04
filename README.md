@@ -201,7 +201,7 @@ so there is no second sign-in and no Entra app registration or admin approval to
 - `ALLOWED_USERS` and `AZURE_TENANT_ID` still decide who gets in; anyone else's sign-in folder is deleted at once.
 - Claude may only run `az boards`, `az repos`, `az pipelines` and `az devops project list|show`, one plain command at a
   time, pinned to the selected organization, enforced by a hook before the command runs.
-- `AZ_POLICY` sets what it may do: `read` (list/show/query), `write` (also create/update/add, never delete) or `full`.
+- `AZ_POLICY` sets what it may do: `read` (list/show/query), `write` (also create/update/add, never delete) or `full` (default: everything in the Azure DevOps command groups, limited only by what the signed-in person can do in Azure DevOps; sign-in commands, `az rest`, `--debug` and shell operators stay blocked).
 - Logging out, expiry or a restart deletes the person's sign-in folder.
 
 ## Automation and Micro Management (sidebar)

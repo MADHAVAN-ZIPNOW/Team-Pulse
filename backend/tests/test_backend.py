@@ -407,8 +407,12 @@ ORG = "https://dev.azure.com/dteksoftware"
         (f"az login --use-device-code --org {ORG}", "full", False),                            # not an allowed group
         (f"az account get-access-token --org {ORG}", "full", False),
         (f"az rest --method delete --url https://x --org {ORG}", "full", False),
-        (f"az devops invoke --area wit --org {ORG}", "full", False),
+        (f"az devops invoke --area wit --org {ORG}", "full", True),                            # full = whatever the person's account can
+        (f"az devops invoke --area wit --org {ORG}", "write", False),
+        (f"az devops login --org {ORG}", "full", False),                                       # sign-in itself stays off limits
+        (f"az pipelines variable-group create --name x --org {ORG}", "write", True),
         (f"az devops project list --org {ORG}", "read", True),
+        (f"az devops team list --org {ORG}", "read", True),
         (f"az boards work-item show --id 1 --org {ORG} --debug", "read", False),               # --debug leaks tokens
         (f"az boards work-item show --id 1 --org {ORG}; rm -rf /", "full", False),
         (f"az boards work-item show --id 1 --org {ORG} | cat", "full", False),
