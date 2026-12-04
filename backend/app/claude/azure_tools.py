@@ -386,6 +386,7 @@ def build_tools(
         "To total someone's hours in a sprint, filter by assigned_to and iteration (all states, e.g. state=ANY). Use get_work_item for details and images.",
         _schema(
             {
+                "project": PROJ,
                 "state": ("string", "e.g. Active, New, Closed. Omit for all non-closed items"),
                 "work_item_type": ("string", "e.g. Task, Bug, User Story"),
                 "assigned_to": ("string", "Display name/email, or @Me"),
