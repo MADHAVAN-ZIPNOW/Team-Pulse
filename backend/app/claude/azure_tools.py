@@ -137,6 +137,7 @@ def build_tools(
     default_project: str,
     default_repository: str | None,
     owner: str | None = None,
+    uploads: dict[str, Any] | None = None,
 ) -> list[Any]:
     settings = get_settings()
     pr_reads: dict[int, dict[str, Any]] = {}  # per PR: which changed files Claude has read so far
@@ -561,7 +562,7 @@ def build_tools(
         "installs any missing library by itself (python-pptx, python-docx, openpyxl, reportlab, matplotlib ... are usually present); "
         "name extra ones in 'packages'. The script has NO network, system or environment access and cannot read other paths: fetch "
         "the data FIRST with the other tools, then put the real numbers into the script. Never invent numbers: if something is not "
-        "in Azure DevOps, write 'Not available' / 'Assumed' on the slide. Returns a download link: give it to the person.",
+        "in Azure DevOps, write 'Not available' / 'Assumed' on the slide. If the person attached files, they are ALREADY in the current folder under their own names: open them by name to reuse their layout, colours, fonts and structure (e.g. Presentation('Sprint_4_Planning_Report.pptx')), then save under a NEW name. Returns a download link: give it to the person.",
         _schema(
             {
                 "code": ("string", "Complete Python script that writes the file(s) to the current folder"),
@@ -580,7 +581,7 @@ def build_tools(
             return _text("Making files needs a signed-in person.", True)
         pk = [str(x) for x in (args.get("packages") or [])][:8]
         try:
-            files, installed = await asyncio.to_thread(make_files, owner, str(args.get("code") or ""), pk)
+            files, installed = await asyncio.to_thread(make_files, owner, str(args.get("code") or ""), pk, uploads)
         except FileMakerError as exc:
             return _text(str(exc), True)
         lines = [f"- [{f.name}](/api/files/{f.id}) ({f.size // 1024 or 1} KB)" for f in files]
@@ -602,8 +603,9 @@ def build_azure_server(
     default_project: str,
     default_repository: str | None,
     owner: str | None = None,
+    uploads: dict[str, Any] | None = None,
 ) -> tuple[McpSdkServerConfig, list[str]]:
-    tools = build_tools(client, organization, default_project, default_repository, owner)
+    tools = build_tools(client, organization, default_project, default_repository, owner, uploads)
     server = create_sdk_mcp_server(name=SERVER_NAME, version="1.0.0", tools=tools)
     return server, [f"mcp__{SERVER_NAME}__{t.name}" for t in tools]
 

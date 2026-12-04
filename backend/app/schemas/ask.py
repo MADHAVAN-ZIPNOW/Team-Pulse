@@ -27,6 +27,7 @@ class AskRequest(CamelModel):
     question: QuestionStr
     model: str | None = Field(default=None, max_length=64)  # one of the ids from GET /api/claude/models
     history: list[HistoryTurn] = Field(default_factory=list, max_length=12)  # the conversation so far, so short follow-ups make sense
+    uploads: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{16,40}$")]] = Field(default_factory=list, max_length=3)  # ids from POST /api/uploads
     progress_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")  # lets the chat show live progress
 
     @model_validator(mode="after")

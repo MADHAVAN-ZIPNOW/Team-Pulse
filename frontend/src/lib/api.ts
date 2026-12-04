@@ -385,11 +385,17 @@ export const api = {
   commits: (id: number, r: PrRef) => request<Commit[]>(prPath(id, r, "/commits")),
   comments: (id: number, r: PrRef) => request<CommentThread[]>(prPath(id, r, "/comments")),
   /** Ask about a PR (repository + pullRequestId), a repository, or the whole project. */
+  /** Attach a file to the chat (kept 24 hours, only you can use it). */
+  uploadFile: async (file: File): Promise<{ id: string; name: string; size: number }> => {
+    const form = new FormData();
+    form.append("file", file);
+    return request("/api/files/upload-one", { method: "POST", body: form });
+  },
   askProgress: (id: string) => request<AskProgress>(`/api/ask/progress/${id}`),
-  ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = []) =>
+  ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = [], uploads: string[] = []) =>
     request<AskResponse>("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...scope, pullRequestId: pullRequestId ?? undefined, question, model: model || undefined, progressId, history }),
+      body: JSON.stringify({ ...scope, pullRequestId: pullRequestId ?? undefined, question, model: model || undefined, progressId, history, uploads }),
     }),
 };

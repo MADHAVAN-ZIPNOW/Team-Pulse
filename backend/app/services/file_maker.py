@@ -131,11 +131,16 @@ def purge_old() -> None:
         if owner.name == "_libs" or not owner.is_dir():
             continue
         for job in owner.glob("*"):
-            if job.stat().st_mtime < cutoff:
+            if job.name == "_uploads":
+                for up in job.glob("*"):
+                    if up.stat().st_mtime < cutoff:
+                        shutil.rmtree(up, ignore_errors=True)
+            elif job.stat().st_mtime < cutoff:
                 shutil.rmtree(job, ignore_errors=True)
 
 
-def make_files(owner: str, code: str, packages: list[str] | None = None) -> tuple[list[MadeFile], list[str]]:
+def make_files(owner: str, code: str, packages: list[str] | None = None,
+               inputs: dict[str, Path] | None = None) -> tuple[list[MadeFile], list[str]]:
     """Runs `code` and returns the files it wrote to its current folder, plus a log of what was installed."""
     check_code(code)
     purge_old()
@@ -150,6 +155,10 @@ def make_files(owner: str, code: str, packages: list[str] | None = None) -> tupl
     job = _owner_dir(owner) / job_id
     work = job / "out"
     work.mkdir(parents=True)
+    before: dict[str, str] = {}
+    for name, src in (inputs or {}).items():      # the person's uploaded files, available to the script by their own names
+        shutil.copyfile(src, work / name)
+        before[name] = hashlib.sha256((work / name).read_bytes()).hexdigest()
     script = job / "make.py"
     script.write_text(code, encoding="utf-8")
     err = ""
@@ -177,6 +186,8 @@ def make_files(owner: str, code: str, packages: list[str] | None = None) -> tupl
     total = 0
     for f in sorted(work.rglob("*")):
         if f.is_file() and not f.is_symlink() and not f.name.startswith("."):
+            if f.name in before and hashlib.sha256(f.read_bytes()).hexdigest() == before[f.name]:
+                continue                                   # an unchanged input is not a result
             total += f.stat().st_size
             if total > MAX_OUT_BYTES or len(made) >= MAX_FILES:
                 break

@@ -256,3 +256,7 @@ environment, or paths outside its own folder), runs in an empty folder with a sc
 the server process is made non-dumpable so the script cannot read its environment. Scripts still run as the app's OS user, so keep
 `ADMIN_EMAILS`/sign-in restricted to people you trust. Code: `backend/app/services/file_maker.py`.
 
+**Attach a file ("create one like this").** The paperclip next to the chat box takes PowerPoint, Word, Excel, PDF, CSV, text or images
+(up to 3 files, 15 MB each, kept 24 hours, visible only to you). Claude reads the text, and the original file is placed in the file
+maker's folder so it can reuse the real layout, colours and structure. Then just say: *"create a Sprint 5 planning report like this"*.
+

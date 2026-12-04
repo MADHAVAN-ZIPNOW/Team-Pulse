@@ -158,6 +158,10 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
   const [busy, setBusy] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
   const [progressId, setProgressId] = useState("");
+  const [attached, setAttached] = useState<{ id: string; name: string }[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [upError, setUpError] = useState<string | null>(null);
+  const fileBox = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [showAccounts, setShowAccounts] = useState(false);
   const [modelChoice, setModelChoice] = useState(() => { try { return localStorage.getItem("pra_model") ?? ""; } catch { return ""; } });
@@ -173,6 +177,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     setMessages([]);
     setError(null);
     setInput("");
+    setAttached([]);
   }, [prId, scope?.organization, scope?.project, scope?.repository]);
 
   useEffect(() => {
@@ -200,12 +205,30 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
   const target = prId !== null ? `PR #${prId}` : scope?.repository ? scope.repository : scope ? (scope.project ?? scope.organization) : null;
   const firstName = (userName || "there").split(/[ .@]/)[0];
 
+  async function attach(list: FileList | null) {
+    if (!list?.length) return;
+    setUpError(null);
+    setUploading(true);
+    try {
+      for (const f of Array.from(list).slice(0, 3 - attached.length)) {
+        const r = await api.uploadFile(f);
+        setAttached((a) => [...a, { id: r.id, name: r.name }].slice(0, 3));
+      }
+    } catch (e) {
+      setUpError(e instanceof Error ? e.message : "Upload failed.");
+    } finally {
+      setUploading(false);
+      if (fileBox.current) fileBox.current.value = "";
+    }
+  }
+
   async function send(question: string, addUserMessage = true) {
     const q = question.trim();
     if (!q || !scope || busy) return;
     setError(null);
     setLastQuestion(q);
-    if (addUserMessage) setMessages((m) => [...m, { role: "user", text: q }]);
+    const clip = attached.length ? `${attached.map((a) => `📎 ${a.name}`).join("\n")}\n` : "";
+    if (addUserMessage) setMessages((m) => [...m, { role: "user", text: clip + q }]);
     setInput("");
     mic.stop();
     voice.stop();
@@ -216,7 +239,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     try {
       const prior = addUserMessage ? messages : messages.slice(0, -1);
       const history = prior.slice(-10).map((x) => ({ role: x.role, text: x.text.slice(0, 2500) }));   // what was said so far
-      const res = await api.ask(scope, prId, q, model, pid, history);
+      const res = await api.ask(scope, prId, q, model, pid, history, attached.map((a) => a.id));
       const note = res.contextTruncated
         ? `Analyzed ${res.filesAnalyzed} of ${res.filesTotal} changed files (some content was truncated).`
         : undefined;
@@ -349,7 +372,32 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
             void send(input);
           }}
         >
+          {(attached.length > 0 || upError) && (
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              {attached.map((a) => (
+                <span key={a.id} className="flex items-center gap-1 rounded-full border border-slate-700 bg-slate-950 py-0.5 pl-2.5 pr-1 text-xs text-slate-200">
+                  📎 <span className="max-w-[220px] truncate" title={a.name}>{a.name}</span>
+                  <button type="button" aria-label={`Remove ${a.name}`} onClick={() => setAttached((l) => l.filter((x) => x.id !== a.id))} className="flex h-5 w-5 items-center justify-center rounded-full text-slate-500 hover:bg-slate-800">×</button>
+                </span>
+              ))}
+              {attached.length > 0 && <span className="text-[11px] text-slate-500">Say what to make, e.g. “create a Sprint 5 report like this”</span>}
+              {upError && <span role="alert" className="text-xs text-red-400">{upError}</span>}
+            </div>
+          )}
           <div className="flex items-end gap-2 rounded-2xl border border-slate-700 bg-white px-3 py-2 shadow-sm transition focus-within:border-slate-500 focus-within:shadow-md">
+            <input ref={fileBox} type="file" multiple hidden accept=".pptx,.docx,.xlsx,.pdf,.csv,.txt,.md,.json,.png,.jpg,.jpeg" onChange={(e) => void attach(e.target.files)} />
+            <button
+              type="button"
+              disabled={disabled || uploading || attached.length >= 3}
+              onClick={() => fileBox.current?.click()}
+              aria-label="Attach a file"
+              title={attached.length >= 3 ? "Up to 3 files" : "Attach a file (PowerPoint, Word, Excel, PDF, CSV, image) — then say what to create from it"}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-700 text-slate-400 transition hover:bg-slate-950 disabled:opacity-40"
+            >
+              {uploading ? <span className="text-[10px]">…</span> : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" /></svg>
+              )}
+            </button>
             <textarea
               ref={box}
               value={input}

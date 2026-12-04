@@ -14,6 +14,7 @@ from ..azure_devops import models as m
 from ..azure_devops.client import AzureDevOpsClient
 from ..claude.azure_tools import build_azure_server
 from ..claude.progress import ProgressStore
+from ..services.uploads import describe as describe_uploads, resolve as resolve_uploads
 from ..claude.claude_code_service import ClaudeCodeError, ClaudeCodeService
 from ..config import Settings, get_settings
 from ..schemas.ask import AskRequest, AskResponse
@@ -111,7 +112,11 @@ async def ask(
     az = None
     if settings.az_enabled and session.az_dir and session.az_user:  # az_user is set once az sign-in is verified
         az = AzContext(config_dir=session.az_dir, org=org, policy=settings.az_policy)
-    server, tool_names = build_azure_server(client, org, project, repo, owner=session.user.email or session.user.name)
+    who_id = session.user.email or session.user.name
+    attached = resolve_uploads(who_id, body.uploads)
+    if attached:
+        context_text = f"{context_text}\n\n{describe_uploads(attached)}"
+    server, tool_names = build_azure_server(client, org, project, repo, owner=who_id, uploads=dict(attached))
     service: ClaudeCodeService = request.app.state.claude
     label = account_label(session, settings, active)
     sink: dict = {}
