@@ -20,7 +20,7 @@ from .auth.microsoft_auth import MicrosoftAuth
 from .azure_devops.client import AzureDevOpsError
 from .claude.claude_code_service import ClaudeCodeService
 from .config import Settings, get_settings
-from .routes import auth_routes, az_routes, file_routes, azure_routes, chat_routes, automation_routes, claude_routes, gitshield_routes, meeting_routes, radar_routes, trends_routes
+from .routes import auth_routes, az_routes, file_routes, azure_routes, chat_routes, automation_routes, claude_routes, gitshield_routes, meeting_routes, portal_routes, radar_routes, trends_routes
 from .services.claude_switcher import AccountSwitcher
 from .services.claude_usage import ClaudeUsage, LimitsCache
 from .services.usage_sheet import UsageSheet
@@ -246,6 +246,7 @@ def create_app() -> FastAPI:
     app.include_router(gitshield_routes.router)
     app.include_router(automation_routes.router)
     app.include_router(meeting_routes.router)
+    app.include_router(portal_routes.router)
     _mount_frontend(app)
     return app
 
