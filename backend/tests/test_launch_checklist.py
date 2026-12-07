@@ -165,3 +165,16 @@ def test_when_claude_cannot_tell_the_product_it_asks_instead_of_guessing(monkeyp
     agent = _Agent('{"add_products":[],"updates":[],"ask":"Which product is this for: Talkwise or ParentCare?"}')
     text, proposal = asyncio.run(lc.handle(agent, SimpleNamespace(_http=None, excel_token=None), "u", "logo is ready"))
     assert proposal is None and "Which product" in text
+
+
+def test_a_listed_but_unreadable_tab_is_laid_out_again_instead_of_failing():
+    from app.services.graph_teams import GraphError
+    class Broken(FakeBook):
+        async def _call(self, method, path, what, body=None):
+            if "usedRange" in path and lc.TAB.replace(" ", "%20") in path and not self.tabs.get(lc.TAB):
+                raise GraphError("The requested resource doesn't exist.", 404)
+            return await super()._call(method, path, what, body)
+    book = Broken()
+    book.tabs[lc.TAB] = []  # listed by Microsoft but cannot be read
+    vals, laid = asyncio.run(book.load())
+    assert laid and vals[1][0] == "1. Product Foundation" and len(book.tabs[lc.TAB]) == len(vals)

@@ -11,6 +11,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from .graph_teams import GraphError
 from .meeting_log import ExcelLog, _col
 
 TAB = "Launch Checklist"
@@ -199,9 +200,15 @@ class Checklist(ExcelLog):
         """The checklist values; creates the tabs on first use and converts the first (flat) layout. Second value: laid out just now."""
         tabs = await self._tabs()
         laid = False
-        if lc_tab := (TAB in tabs):
-            used = await self._call("GET", f"{self._sheet(TAB)}/usedRange?$select=values", "read the checklist")
-            vals = [list(r) for r in (used.get("values") or [])]
+        vals: list[list[Any]] = []
+        listed = TAB in tabs
+        if listed:
+            try:
+                used = await self._call("GET", f"{self._sheet(TAB)}/usedRange?$select=values", "read the checklist")
+                vals = [list(r) for r in (used.get("values") or [])]
+            except GraphError as exc:  # listed but unreadable (just deleted, or empty): treat it as not there and lay it out again
+                if exc.status_code != 404:
+                    raise
             if vals and len(vals[0]) > 1 and str(vals[0][1]).strip() == "Item":  # the first layout (Section | Item | products): carry the ticks over
                 products = [str(h).strip() for h in vals[0][2:] if str(h).strip()]
                 carry = {str(vals[0][2 + j]).strip(): {str(r[1]).strip().lower(): str(r[2 + j]) for r in vals[1:] if len(r) > 2 + j and str(r[1]).strip() and str(r[2 + j]).strip()}
@@ -210,10 +217,11 @@ class Checklist(ExcelLog):
                 await self._put(TAB, vals, clear=True)
                 await self._tidy(TAB, vals, full=True)
                 laid = True
-        if not lc_tab:
-            await self._call("POST", f"{self._book}/worksheets/add", "add an Excel tab", {"name": TAB})
+        if not any(any(str(c).strip() for c in r) for r in vals):  # no tab, or an empty one
+            if not listed:
+                await self._call("POST", f"{self._book}/worksheets/add", "add an Excel tab", {"name": TAB})
             vals = fresh_values()
-            await self._put(TAB, vals)
+            await self._put(TAB, vals, clear=listed)
             await self._tidy(TAB, vals, full=True)
             laid = True
         if STAGES_TAB not in tabs:
