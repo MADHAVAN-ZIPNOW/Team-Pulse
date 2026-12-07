@@ -85,17 +85,28 @@ def test_deploy_mail_has_github_and_live_links():
     assert asyncio.run(d.claude_deploy_mail("App")) == "nothing"
 
 
-def test_hours_clock_and_job_text(tmp_path):
+def test_hours_count_only_while_the_worker_is_on(tmp_path):
     import time
     from tests.test_team_review import make
     t, m = make(tmp_path, live=True)
     t.add_project("Shop", "Claude", "", "shop", "a shop", 2, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
-    assert 9 < t.hours_left("Shop") <= 10
-    assert asyncio.run(t.claude_clock("Shop")) == "ok"
-    t.apps["Shop"]["deadlineTs"] = time.time() + 3600      # 1 of 10 hours left
+    pr = t.state["projects"]["Shop"]
+    assert t.hours_left("Shop") == 10 and asyncio.run(t.claude_clock("Shop")) == "ok"
+    pr["clockTs"] = time.time() - 300                   # 5 minutes pass with the PC off: nothing counts
+    t.worker_online = lambda: False
+    t.tick_clock("Shop")
+    assert t.hours_left("Shop") == 10
+    pr["clockTs"] = time.time() - 300                   # 5 minutes with the worker on: counts
+    t.worker_online = lambda: True
+    t.tick_clock("Shop")
+    assert 9.9 < t.hours_left("Shop") < 9.95
+    pr["clockTs"] = time.time() - 36000                 # a long gap (restart) counts at most 10 minutes
+    t.tick_clock("Shop")
+    assert t.hours_left("Shop") > 9.7
+    pr["used"] = 7.6                                    # 2.4 of 10 left: low
     assert asyncio.run(t.claude_clock("Shop")) == "low" and asyncio.run(t.claude_clock("Shop")) == "low"
     assert len([x for x in m.sent if "running low" in x[0]]) == 1
-    t.apps["Shop"]["deadlineTs"] = time.time() - 5
+    pr["used"] = 10.5
     assert asyncio.run(t.claude_clock("Shop")) == "over"
     assert t.status()["apps"]["Shop"]["hours"] == 10
 

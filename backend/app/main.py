@@ -168,6 +168,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.voice_warm = asyncio.create_task(asyncio.to_thread(voice_stt.warm)) if voice_stt.enabled() and voice_stt.available() else None   # the speech models load in the background, so the first spoken sentence is fast
     app.state.automation = AutomationStore(make_store(settings.radar_dir + "_automation" if settings.radar_dir else "data/automation", settings.database_url, "automation_blobs"))
+    app.state.team_review.worker_online = lambda: any(w["online"] and w["enabled"] for w in app.state.automation.workers())  # Claude's hours count only while the worker is on
     radar_task: asyncio.Task[None] | None = None
     if settings.radar_enabled:  # one research run a day; reports are small public-news JSON files
         mailer = None

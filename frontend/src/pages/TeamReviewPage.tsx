@@ -53,7 +53,7 @@ function AddForm({ onClose, onDone }: { onClose: () => void; onDone: (msg: strin
           <textarea className={`${inp} h-[110px]`} value={tasks} onChange={(e) => setTasks(e.target.value)} placeholder={"1 | Project setup | CI runs lint and tests\n2 | Database schema | matches the spec"} /></label>
         <div className="flex flex-col gap-2 text-[12px]">
           {f.owner.trim().toLowerCase() === "claude" && (
-            <label>Hours for Claude (it works inside this time; no end date needed)<input type="number" min={1} className={inp} value={f.hours ?? ""} placeholder="e.g. 10" onChange={(e) => setF({ ...f, hours: Number(e.target.value) })} /></label>)}
+            <label>Hours for Claude (counted only while the worker PC is on; no end date needed)<input type="number" min={1} className={inp} value={f.hours ?? ""} placeholder="e.g. 10" onChange={(e) => setF({ ...f, hours: Number(e.target.value) })} /></label>)}
           <label>Final end date<input type="date" className={inp} value={f.endDate} onChange={(e) => setF({ ...f, endDate: e.target.value })} /></label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={f.createRepo} onChange={(e) => setF({ ...f, createRepo: e.target.checked })} />Create the empty repo in Azure DevOps</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={f.createItems} onChange={(e) => setF({ ...f, createItems: e.target.checked })} />Create the tasks in Azure Boards, assigned to them</label>
@@ -142,7 +142,7 @@ export function TeamReviewPage() {
                         <span>TeamPulse reviewed Claude's pull request <b>!{a.pr}</b> ({a.src} → {a.tgt}) and it is clean. Approve and merge it?</span>
                         <button className={btn} disabled={busy} onClick={() => act("Approve", () => api.teamPost(`projects/${encodeURIComponent(name)}/approve/${a.pr}`, {}))}>Yes, approve</button>
                       </div>))}
-                    {p.ai && p.hours ? <div className="mt-1 text-[12px] text-[#605e5c]">Claude's hours: <b>{p.hoursLeft != null && p.hoursLeft > 0 ? `${p.hoursLeft} of ${p.hours} h left` : `${p.hours} h used up`}</b></div> : null}
+                    {p.ai && p.hours ? <div className="mt-1 text-[12px] text-[#605e5c]">Claude's hours: <b>{p.hoursLeft != null && p.hoursLeft > 0 ? `${p.hoursLeft} of ${p.hours} h left (counts while the worker is on)` : `${p.hours} h used up`}</b></div> : null}
                     {p.ai && (
                       <details className="mt-2 text-[13px]">
                         <summary className="cursor-pointer text-[#0078d4]">Change requests ({(p.changes ?? []).length}: UI {(p.changes ?? []).filter((c) => c.kind === "UI").length}, backend {(p.changes ?? []).filter((c) => c.kind === "Backend").length}, other {(p.changes ?? []).filter((c) => c.kind === "Other").length}) - send as many as you like</summary>

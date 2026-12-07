@@ -104,7 +104,7 @@ class TeamReview(ClaudeDevMixin):
             if isinstance(c, dict) and c.get("email") and c.get("repo"):
                 out[name] = {"owner": c.get("owner", ""), "email": c["email"], "repo": c["repo"], "specText": c.get("specText", ""),
                              "weeks": int(c.get("weeks") or 4), "endDate": c.get("endDate") or DEADLINE, "tasks": c.get("tasks") or [], "builtIn": False,
-                             "hours": c.get("hours", 0), "deadlineTs": c.get("deadlineTs"), "changes": c.get("changes") or [],
+                             "hours": c.get("hours", 0), "changes": c.get("changes") or [],
                              "ai": bool(c.get("ai"))}
         return out
 
@@ -122,8 +122,8 @@ class TeamReview(ClaudeDevMixin):
         self.state["projects"][name]["ai"] = ai
         if ai and float(hours or 0) > 0:  # Claude works by hours: it must be finished before they run out
             h = max(1.0, min(float(hours), 2000.0))
-            end = time.time() + h * 3600
-            self.state["projects"][name].update({"hours": h, "deadlineTs": end, "endDate": datetime.fromtimestamp(end, self.tz).strftime("%Y-%m-%d")})
+            end = time.time() + h * 3600   # the end date is only a guide: the hours count while the worker is on
+            self.state["projects"][name].update({"hours": h, "used": 0.0, "clockTs": time.time(), "endDate": datetime.fromtimestamp(end, self.tz).strftime("%Y-%m-%d")})
         self.apps = self._projects()
         self.save()
         return self.apps[name]
@@ -284,7 +284,6 @@ class TeamReview(ClaudeDevMixin):
         pr["changes"] = [*(pr.get("changes") or []), {"title": f"Change: {title}", "criteria": crit, "kind": kind, "text": text[:600], "ts": time.time(), "hours": float(hours or 0)}]
         if float(hours or 0) > 0:
             pr["hours"] = float(pr.get("hours") or 0) + float(hours)
-            pr["deadlineTs"] = max(float(pr.get("deadlineTs") or 0), time.time()) + float(hours) * 3600
         cl = self._cl(app)
         cl["deploy"], cl["deploy_mailed"] = "", False  # the changed app is copied and deployed again when it is done
         self.apps = self._projects()
@@ -296,9 +295,23 @@ class TeamReview(ClaudeDevMixin):
         total, n = float(self.apps[app].get("hours") or 0), max(1, len(self.apps[app].get("tasks") or []) or len(ITEMS))
         return round(total / n / max(1, subs), 2) if total > 0 else None
 
+    worker_online: Any = None   # set by main.py: () -> True while a worker PC is on and its owner has pressed Start
+
     def hours_left(self, app: str) -> float | None:
-        end = self.apps[app].get("deadlineTs")
-        return round((float(end) - time.time()) / 3600, 1) if end else None
+        """Claude's hours count only while the worker is on (not wall-clock): hours given minus hours the worker was online."""
+        pr = self.state["projects"].get(app) or {}
+        return round(float(pr["hours"]) - float(pr.get("used") or 0), 2) if float(pr.get("hours") or 0) > 0 else None
+
+    def tick_clock(self, app: str) -> None:
+        pr = self.state["projects"].get(app)
+        if not pr or float(pr.get("hours") or 0) <= 0:
+            return
+        now = time.time()
+        last = float(pr.get("clockTs") or now)
+        pr["clockTs"] = now
+        if self.worker_online and self.worker_online():
+            pr["used"] = float(pr.get("used") or 0) + min(max(now - last, 0), 600) / 3600   # at most 10 minutes per check (a restart must not count as work)
+        self.save()
 
     async def _claude_subtasks(self, app: str, pbi: int | None, it: dict[str, Any]) -> list[dict[str, Any]]:
         if not pbi:
@@ -1215,6 +1228,7 @@ class TeamReview(ClaudeDevMixin):
                 if self.is_ai(app):  # Claude's project: hand the worker the next work item, and deploy when everything is on main
                     await self.claude_drive(app)
                     await self.claude_deploy(app)
+                    self.tick_clock(app)
                     await self.claude_clock(app)  # warns the admin when Claude's hours run low or out
                     await self.claude_deploy_mail(app)  # mail the GitHub and live links once the worker has finished
             except Exception as exc:  # noqa: BLE001 - one app failing must not stop the other
