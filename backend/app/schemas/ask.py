@@ -29,7 +29,7 @@ class AskRequest(CamelModel):
     history: list[HistoryTurn] = Field(default_factory=list, max_length=12)  # the conversation so far, so short follow-ups make sense
     uploads: list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{16,40}$")]] = Field(default_factory=list, max_length=3)  # ids from POST /api/uploads
     progress_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{8,64}$")  # lets the chat show live progress
-    source: str | None = Field(default=None, pattern=r"^(sheet|azure|teampulse|general)$")  # where the answer should come from (decided when the question was understood)
+    source: str | None = Field(default=None, pattern=r"^(sheet|azure|teampulse|checklist|tracker|general)$")  # where the answer should come from (decided when the question was understood)
 
     @model_validator(mode="after")
     def _pr_needs_repository(self) -> "AskRequest":

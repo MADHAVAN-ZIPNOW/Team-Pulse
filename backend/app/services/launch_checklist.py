@@ -58,7 +58,7 @@ Work out what they want. Answer ONE JSON object:
 {{"add_products": ["<new product name>", ...],
   "updates": [{{"product": "<product name>", "item": <item number>, "status": "Done|In Progress|Not Started|N/A"}}, ...]}}
 Rules:
-- "add_products": products named that are not in the sheet yet (a product is named by the person, e.g. "new product ParentCare"). Keep the spelling they used; fix an obvious typo of an existing product instead of adding a duplicate.
+- "add_products": any product the person names that is not a column in the sheet yet (for example "new product ParentCare", or "DoseCircle logo is done" when there is no DoseCircle column yet). Never add a person, a tool or a company as a product. Keep the spelling they used; fix an obvious typo of an existing product instead of adding a duplicate.
 - "updates": one entry per item the note says something about. "done / completed / finished / ready" = Done; "working on / started / in progress" = In Progress; "not needed / skip / not applicable" = N/A; "not started / pending" = Not Started.
 - If they say a whole section is done (for example "all branding"), list every item of that section.
 - Match items by meaning, not exact words ("logo ready" = Logo designed). Use only item numbers from the list. Never invent items.

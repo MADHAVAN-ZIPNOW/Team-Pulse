@@ -176,6 +176,9 @@ async def clarify(
         topics.append("sheet: the team's Innovative ideas Google Sheet (who wrote which idea; finding similar ideas). What it holds:\n" + digest)
     if tr is not None and is_admin:
         topics.append("teampulse: the developers' projects " + ", ".join(f"{n} (owner {c['owner']})" for n, c in tr.apps.items()) + " - reviews, commits, tasks, status, go live, test mode")
+    if getattr(request.app.state, "auto", None) is not None:  # statements (not questions) are written to the team Excel
+        topics.append("checklist: the person is TELLING progress on a product's launch checklist (e.g. 'DoseCircle logo is done', 'we bought the domain for ParentCare', 'new product X', 'privacy policy ready for DoseCircle'). Only statements, never questions")
+        topics.append("tracker: the person is TELLING something to record in the Discussion Tracker: a decision, idea, action item or problem (e.g. 'Monika will send the spec by Friday', 'we decided to name it ParentCare'). Only statements, never questions")
     topics.append("general: anything else")
     where = ", ".join(x for x in (body.project, body.repository) if x) or "no project selected"
     turns = [f"{'Teammate' if str(t.get('role')) == 'user' else 'Claude'}: {str(t.get('text', ''))[:500]}".replace(chr(10), " ") for t in body.history[-6:] if isinstance(t, dict)]
@@ -184,9 +187,9 @@ async def clarify(
     prompt = (f"A teammate typed this into the Team Pulse chat: \"{typed.replace(chr(34), chr(39))}\". It may be misspelled, broken, missing words, or mixed English and Tamil. " + talk +
               "Where answers can come from:\n- " + "\n- ".join(topics) + f"\nCurrent selection: {where}.\n"
               "Do three things. (1) Rewrite it as ONE clear, complete question in the same language, fixing spelling and names (e.g. Monica -> Monika) using the names above. "
-              '(2) Choose "source": the ONE place the answer must come from; "general" if none of the others clearly applies. '
+              '(2) Choose "source": the ONE place the answer must come from; "general" if none of the others clearly applies (choose "checklist" or "tracker" only for a clear statement of progress or a decision, never for a question; when unsure whether to record something, use "general"). '
               '(3) Set "status" to "clear" when the text is understandable on its own: greetings, thanks, small talk, general knowledge or how-to questions, and anything you are at least 70% sure about. Be reluctant to say "doubt": use it ONLY when the text is genuinely ambiguous between different places or meanings (e.g. one or two bare words, or a pronoun with nothing to refer to). Otherwise "doubt" and give exactly three different, complete, specific questions in "options", most likely first. '
-              'Answer with ONE JSON object: {"status":"clear|doubt","question":"...","source":"sheet|azure|teampulse|general","options":[]}. No explanations.')
+              'Answer with ONE JSON object: {"status":"clear|doubt","question":"...","source":"sheet|azure|teampulse|checklist|tracker|general","options":[]}. No explanations.')
     scratch = Path(tempfile.gettempdir()) / "pr-assistant-clarify"
     scratch.mkdir(exist_ok=True)
     env = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""}
@@ -202,7 +205,7 @@ async def clarify(
     except Exception:  # noqa: BLE001 - understanding is a help; without it the question is sent as typed
         return fallback
     opts = [str(x).strip()[:200] for x in (data.get("options") or []) if str(x).strip()][:3]
-    source = data.get("source") if data.get("source") in ("sheet", "azure", "teampulse", "general") else None
+    source = data.get("source") if data.get("source") in ("sheet", "azure", "teampulse", "checklist", "tracker", "general") else None
     question = str(data.get("question") or "").strip()[:600] or typed
     if str(data.get("status")) == "doubt" and len(opts) >= 2:
         return {"status": "doubt", "question": question, "source": source, "options": opts}
@@ -226,6 +229,9 @@ async def ask(
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[Session, Depends(get_current_session)],
 ) -> AskResponse:
+    if body.source in ("checklist", "tracker") and not body.uploads:  # understood as a statement to record, not a question
+        fn = checklist_chat if body.source == "checklist" else write_tracker
+        return AskResponse(answer=await fn(request, session, body.question.strip()))
     small = SMALLTALK.match(body.question.strip())
     if small and not body.uploads:  # a greeting or thanks needs no Claude run: answer instantly
         word = small.group(1).lower()

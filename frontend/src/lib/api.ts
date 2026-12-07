@@ -414,7 +414,7 @@ export const api = {
     return request("/api/files/upload-one", { method: "POST", body: form });
   },
   clarify: (question: string, project?: string | null, repository?: string | null, history: { role: string; text: string }[] = []) =>
-    request<{ status: "clear" | "doubt"; question: string; source: "sheet" | "azure" | "teampulse" | "general" | null; options: string[] }>("/api/ask/clarify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, project: project ?? undefined, repository: repository ?? undefined, history }) }),
+    request<{ status: "clear" | "doubt"; question: string; source: "sheet" | "azure" | "teampulse" | "checklist" | "tracker" | "general" | null; options: string[] }>("/api/ask/clarify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, project: project ?? undefined, repository: repository ?? undefined, history }) }),
   askProgress: (id: string) => request<AskProgress>(`/api/ask/progress/${id}`),
   ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = [], uploads: string[] = [], source?: string | null) =>
     request<AskResponse>("/api/ask", {

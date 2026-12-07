@@ -35,7 +35,7 @@ interface Msg { role: "user" | "assistant"; text: string; note?: string; asked?:
 
 export interface Session { id: string; title: string; pinned: boolean; renamed: boolean; updated: number; messages: Msg[]; source?: string | null; preview?: string }
 const MAX_SESSIONS = 60;
-export const SRC_ICON: Record<string, string> = { sheet: "📊", azure: "🔧", teampulse: "👥", general: "💬" };
+export const SRC_ICON: Record<string, string> = { sheet: "📊", azure: "🔧", teampulse: "👥", checklist: "✅", tracker: "📝", general: "💬" };
 /** A readable session name: the corrected question when Claude fixed it, else what was typed; first letter up, no trailing mark. */
 function sessionTitle(m: Msg | undefined) {
   const raw = (m?.asked ?? m?.text ?? "New chat").split(String.fromCharCode(10)).filter((l) => !l.startsWith("📎")).join(" ").replace(/\s+/g, " ").trim().replace(/[?.!]+$/, "");
@@ -68,7 +68,7 @@ function needsUnderstanding(q: string) {
   const t = q.trim();
   if (!t || t.startsWith("/") || COMMAND.test(t) || /https?:[/][/]/i.test(t) || /#?[0-9]{3,}/.test(t)) return false;
   if (SMALLTALK.test(t) || /checklist/i.test(t) || /^[A-Za-z][\w .-]{1,30}:\s/.test(t)) return false;
-  return t.split(/\s+/).filter(Boolean).length <= 40;
+  return t.split(/\s+/).filter(Boolean).length <= 80;
 }
 
 function CopilotBadge({ size = 28 }: { size?: number }) {

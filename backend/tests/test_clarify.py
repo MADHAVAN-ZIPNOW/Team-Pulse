@@ -96,3 +96,18 @@ def test_add_to_tracker_without_a_saved_link_says_how_to_connect(monkeypatch):
     session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="oid"), claude_source="own", claude_token=None)
     out = asyncio.run(ask(AskRequest(organization="o", question="add to tracker: Monika sends the spec by Friday"), request, None, get_settings(), session))
     assert "connect tracker" in out.answer
+
+
+def test_a_statement_understood_as_a_checklist_update_goes_to_the_checklist(monkeypatch):
+    from app.routes import chat_routes
+    from app.schemas.ask import AskRequest
+    seen = {}
+    async def fake(request, session, note):
+        seen["note"] = note
+        return "ok"
+    monkeypatch.setattr(chat_routes, "checklist_chat", fake)
+    state = SimpleNamespace(claude=FakeClaude("{}"), claude_usage=SimpleNamespace(active=None), team_review=None, sheets=None, auto=SimpleNamespace())
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="o"), claude_source="own", claude_token=None)
+    out = asyncio.run(chat_routes.ask(AskRequest(organization="o", question="dosecircle logo is ready now", source="checklist"), request, None, get_settings(), session))
+    assert out.answer == "ok" and seen["note"] == "dosecircle logo is ready now"
