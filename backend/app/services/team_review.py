@@ -71,8 +71,9 @@ from .claude_dev import ClaudeDevMixin, branch_name  # noqa: E402
 
 
 class TeamReview(ClaudeDevMixin):
-    def __init__(self, client: Any, claude: Any, mailer: Any, state_file: str, model: str | None = None, tz_offset_min: int = 330) -> None:
+    def __init__(self, client: Any, claude: Any, mailer: Any, state_file: str, model: str | None = None, tz_offset_min: int = 330, store: Any = None) -> None:
         self.client, self.claude, self.mailer, self.model = client, claude, mailer, model
+        self.store = store   # a database store (free Postgres): the server has no disk, so without it everything is lost at every restart
         self.state_file = Path(state_file)
         self.tz = timezone(timedelta(minutes=tz_offset_min))
         self.state: dict[str, Any] = self._load()
@@ -83,7 +84,9 @@ class TeamReview(ClaudeDevMixin):
     # -- state ------------------------------------------------------------------------------------------------------
     def _load(self) -> dict[str, Any]:
         try:
-            d = json.loads(self.state_file.read_text(encoding="utf8"))
+            d = self.store.get("team_review") if self.store is not None else None
+            if d is None:
+                d = json.loads(self.state_file.read_text(encoding="utf8"))
             if isinstance(d, dict):
                 d.setdefault("live", False)
                 d.setdefault("apps", {})
@@ -155,6 +158,12 @@ class TeamReview(ClaudeDevMixin):
         return True
 
     def save(self) -> None:
+        if self.store is not None:
+            try:
+                self.store.put("team_review", self.state)
+                return
+            except Exception as exc:  # noqa: BLE001 - fall back to the file
+                log.warning("could not save team review state to the database (%s)", type(exc).__name__)
         try:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = str(self.state_file) + ".tmp"

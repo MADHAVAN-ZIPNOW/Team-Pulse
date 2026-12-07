@@ -127,7 +127,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.team_review = TeamReview(
         AzureDevOpsClient(app.state.http, _ado_token, settings.azure_devops_api_version), app.state.claude, claude_mailer,
-        os.getenv("TEAM_REVIEW_FILE") or str(Path(__file__).resolve().parents[2] / "data" / "team_review.json"), model=settings.radar_model or None)
+        os.getenv("TEAM_REVIEW_FILE") or str(Path(__file__).resolve().parents[2] / "data" / "team_review.json"), model=settings.radar_model or None,
+        store=(make_store("data/team_review", table="teampulse_blobs") if os.getenv("DATABASE_URL", "").strip() else None))
     if settings.worker_token:  # Claude's projects: the worker on the team PC takes the work through the same job queue as the Automation tab
         from .services.claude_dev import JobQueue
         app.state.team_review.jobs = JobQueue(app.state.http, os.getenv("TEAMPULSE_JOBS_URL", "https://team-pulse-po1t.onrender.com"), settings.worker_token)

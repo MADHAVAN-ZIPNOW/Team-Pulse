@@ -162,3 +162,15 @@ def test_change_history_counts_ui_and_backend_and_jobs_are_production(tmp_path):
     t.jobs = Jobs()
     asyncio.run(t.claude_drive("Farm"))
     assert t.jobs.made[0][2]["own"] == "yes"
+
+
+def test_state_survives_a_restart_through_a_store(tmp_path):
+    from app.services.radar_store import FileStore
+    from tests.test_team_review import FakeClient, FakeClaude, FakeMailer
+    from app.services import team_review as tr
+    store = FileStore(tmp_path / "db")
+    t = tr.TeamReview(FakeClient(), FakeClaude(), FakeMailer(), str(tmp_path / "gone.json"), store=store)
+    t.add_project("Farm", "Claude", "", "farm", "spec", 2, [], "", 10)
+    t.set_live(True)
+    t2 = tr.TeamReview(FakeClient(), FakeClaude(), FakeMailer(), str(tmp_path / "other-disk.json"), store=store)   # a new server with an empty disk
+    assert "Farm" in t2.apps and t2.live is True
