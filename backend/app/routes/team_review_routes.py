@@ -14,9 +14,14 @@ from ..services.session_store import Session
 router = APIRouter(prefix="/api/team-review", tags=["team-review"])
 
 
+LAST_ADMIN: Session | None = None   # the admin whose Microsoft sign-in TeamPulse uses for Azure DevOps when the server has no az CLI
+
+
 def _admin(session: Session, settings: Settings) -> None:
+    global LAST_ADMIN
     if (session.user.email or "").lower() not in settings.admin_users:
         raise HTTPException(status_code=403, detail="Only an admin can use TeamPulse.")
+    LAST_ADMIN = session
 
 
 class RunBody(BaseModel):

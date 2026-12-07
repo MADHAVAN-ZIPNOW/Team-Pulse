@@ -204,6 +204,11 @@ class TeamReview(ClaudeDevMixin):
     async def create_items(self, app: str, force: bool = False) -> dict[str, Any]:
         """Creates the work items once per project. In test mode it only returns the plan (unless the manager asked for it: force)."""
         if self.is_ai(app) and (self.live or force):
+            try:
+                await self.create_repo(app)   # the worker needs the repo to exist before it can branch in it
+            except Exception as exc:  # noqa: BLE001
+                log.warning("repo for %s could not be created (%s)", app, type(exc).__name__)
+                raise
             await self.tasks_from_spec(app)
         plan = self.plan_items(app)
         if not (self.live or force):

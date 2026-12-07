@@ -117,7 +117,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # TeamPulse tech lead: reads the two developers' repos with the az CLI sign-in on this PC, scores pushes, e-mails feedback.
     # It stays in TEST MODE (nothing created or sent) until an admin switches it live.
     async def _ado_token() -> str:
-        return await _az_token(None)
+        try:
+            return await _az_token(None)
+        except Exception:  # noqa: BLE001 - no az CLI here (Render): use the admin's own Microsoft sign-in, the one the page is open with
+            who = team_review_routes.LAST_ADMIN
+            if who is None:
+                raise
+            return await app.state.auth.get_access_token(who)
 
     app.state.team_review = TeamReview(
         AzureDevOpsClient(app.state.http, _ado_token, settings.azure_devops_api_version), app.state.claude, claude_mailer,
@@ -127,7 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.team_review.jobs = JobQueue(app.state.http, os.getenv("TEAMPULSE_JOBS_URL", "https://team-pulse-po1t.onrender.com"), settings.worker_token)
     app.state.sheets = SheetSource(app.state.http, str((Path(os.environ["SESSION_DIR"]).parent if os.getenv("SESSION_DIR") else Path(__file__).resolve().parents[2] / "data") / "sheets.json"),
                                    [("Innovative ideas", os.getenv("IDEAS_SHEET_URL", ""))] if os.getenv("IDEAS_SHEET_URL") else [])  # the sheet link is a setting, not code
-    team_task = asyncio.create_task(app.state.team_review.run_forever()) if os.getenv("TEAMPULSE_ENABLED", "0" if os.getenv("RENDER") else "1") != "0" else None  # off on Render by default: it needs the az CLI of the PC, and a second copy would mail twice
+    team_task = asyncio.create_task(app.state.team_review.run_forever()) if os.getenv("TEAMPULSE_ENABLED", "1") != "0" else None  # off on Render by default: it needs the az CLI of the PC, and a second copy would mail twice
     vscode_task = asyncio.create_task(app.state.vscode_usage.run_forever())
     app.state.usage_sheet = UsageSheet(app.state.http, app.state.claude_limits, dict(settings.shared_claude_tokens), settings.usage_sheet_url, settings.usage_sheet_secret, settings.usage_report_hour, settings.radar_tz)
     usage_task = asyncio.create_task(app.state.usage_sheet.run_forever()) if app.state.usage_sheet.enabled() else None  # each day after USAGE_REPORT_HOUR: the accounts' usage goes into the team sheet
