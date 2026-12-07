@@ -282,9 +282,9 @@ def test_task_stages_approval_mails_and_no_direct_push(tmp_path):
     c.changes["c9xxxxxxxx"] = [{"item": {"path": "/lib/otp.dart"}, "changeType": "add"}]
     c.texts["/lib/otp.dart"] = "void otp() {}"
     assert "may-pr-develop" == (run(t.review("DoseCircle")) and t._app("DoseCircle")["tasks"]["2178"]["stage"])
-    assert any("APPROVED: Pull Request to develop allowed" in x[0] and x[1] == [OWNER] for x in m.sent)
+    assert any("APPROVED: Pull Request to development allowed" in x[0] and x[1] == [OWNER] for x in m.sent)
     dev = next(x for x in t.state["outbox"] if x["kind"] == "developer")
-    assert "do not push or raise a Pull Request to develop or main until TeamPulse confirms" in dev["html"]
+    assert "do not push or raise a Pull Request to development or main until TeamPulse confirms" in dev["html"]
     # a PR merged into develop moves the task on, a direct push to develop is flagged
     pr = {"sourceRefName": "refs/heads/feature/2178-authentication-api", "targetRefName": "refs/heads/develop", "status": "completed"}
     ev = t._pr_stage("DoseCircle", pr, {"status": "active"}, "feature/2178-authentication-api", "develop", "PR #1")
