@@ -15,8 +15,14 @@ from ..auth.dependencies import get_current_session, require_same_origin
 from ..config import Settings, get_settings
 from ..schemas.claude import ClaudeActiveRequest, ClaudeFeatureModelRequest, ClaudeSourceRequest, ClaudeStatus, ClaudeTokenRequest
 from ..services.claude_usage import FEATURES
+from ..services.vscode_usage import full_name
 from ..services.rate_limit import RateLimiter, rate_limit_dependency
 from ..services.session_store import Session
+
+def _iso_utc(t) -> str | None:
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).isoformat() if t else None
+
 
 router = APIRouter(prefix="/api/claude", tags=["claude-account"])
 
@@ -186,6 +192,51 @@ async def dashboard(
     }
     data["models"] = [{"id": i, "label": label} for i, label, _ in settings.claude_models]
     return data
+
+
+@router.get("/vscode-usage")
+async def vscode_usage(
+    request: Request,
+    session: Annotated[Session, Depends(get_current_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    days: int = 14,
+) -> dict:
+    """Admins only: the Claude account(s) signed in to VS Code on this PC, with before / used-here percentages per day."""
+    if not is_admin(session, settings):
+        raise HTTPException(status_code=403, detail="Only an admin can see Claude usage.")
+    v = request.app.state.vscode_usage
+    v.sample()
+    tokens = dict(settings.shared_claude_tokens)
+    cache = request.app.state.claude_limits
+
+    async def one(label: str, tok: str):
+        try:  # never make the page wait long: after 5 s use the last numbers we had
+            return await asyncio.wait_for(cache.get(request.app.state.http, label, tok), 5)
+        except Exception:  # noqa: BLE001
+            return cache.peek(label)
+
+    got = await asyncio.gather(*(one(label, tok) for label, tok in tokens.items()))
+    live = {label: lim for label, lim in zip(tokens, got) if lim}  # real weekly / 5-hour % of each shared account
+    v.record_limits(live)
+    rep = await asyncio.to_thread(v.report, max(1, min(days, 90)), None, live, list(tokens))
+    return rep
+
+
+class VscodePeriods(BaseModel):
+    periods: list[dict]
+
+
+@router.put("/vscode-periods", dependencies=[Depends(require_same_origin)])
+async def set_vscode_periods(
+    request: Request,
+    body: VscodePeriods,
+    session: Annotated[Session, Depends(get_current_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict:
+    """Admins only: which account's token was used on which days (YYYY-MM-DD). Those days' messages count against that account."""
+    if not is_admin(session, settings):
+        raise HTTPException(status_code=403, detail="Only an admin can change this.")
+    return {"periods": request.app.state.vscode_usage.set_periods(body.periods)}
 
 
 @router.put("/active", status_code=204, dependencies=[Depends(require_same_origin)])

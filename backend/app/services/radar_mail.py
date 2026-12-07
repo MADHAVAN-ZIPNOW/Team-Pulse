@@ -301,7 +301,7 @@ class Mailer:
     async def send(self, report: dict[str, Any]) -> None:
         await self.send_message(subject(report), render(report, self.page_url), self.recipients)
 
-    async def send_message(self, subject_line: str, html_body: str, recipients: list[str]) -> None:
+    async def send_message(self, subject_line: str, html_body: str, recipients: list[str], cc: list[str] | None = None) -> None:
         """Send any HTML email from the configured mailbox (used for Claude account notices)."""
         body = {
             "message": {
@@ -310,6 +310,7 @@ class Mailer:
                 "subject": subject_line,
                 "body": {"contentType": "HTML", "content": html_body},
                 "toRecipients": [{"emailAddress": {"address": a}} for a in recipients],
+                **({"ccRecipients": [{"emailAddress": {"address": a}} for a in cc]} if cc else {}),
             },
             "saveToSentItems": True,
         }

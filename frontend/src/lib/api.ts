@@ -48,6 +48,22 @@ export interface ClaudeFeatureStat {
   tokensPerCall: number; costPerCall: number; failRate: number; avgLatency: number; model: string
 }
 export interface ClaudeSwitch { ts: number; from: string | null; to: string | null; reason: string }
+export interface VscodeDay { day: string; start: number; end: number; rise: number; since: number | null }
+export interface VscodeAccount { name: string; email: string; signedIn: boolean; live: boolean; nowSeven: number | null; nowFive: number | null; fiveReset: string | null; five: { windowStart: number; firstSeen: number; atFirstSeen: number; now: number; rise: number; risePc: number } | null; sevenReset: string | null; recordedSince: number | null; days: VscodeDay[] }
+export interface VscodePcDay { day: string; messages: number; tokens: number; activeMin: number; spans: [number, number][]; hours: number[] }
+export interface VscodeEvent { ts: number; since: number; account: string; from: number; to: number; rise: number; pcMessages: number }
+export interface VscodeUsageReport { events: VscodeEvent[]; pcUser: string; current: string | null; recordingSince: number | null; pcDays: VscodePcDay[]; accounts: VscodeAccount[] }
+
+export interface TeamTask { n: number; title: string; week: number; due: string; assignee: string; acceptance: string }
+export interface TeamProject {
+  owner: string; email: string; repo: string; repoUrl: string; builtIn: boolean; weeks: number; endDate: string; started: string; branches: number; busy: boolean;
+  scores: { ts: number; score: number; areas: Record<string, number>; branch: string }[];
+  items: Record<string, { id: number | null; title: string; due: string }>; violations: string[]; plan: TeamTask[];
+}
+export interface TeamOutbox { ts: number; kind: string; app: string; subject: string; to: string[]; cc: string[]; sent: boolean; error: string; preview: string }
+export interface TeamReviewStatus { live: boolean; manager: string; apps: Record<string, TeamProject>; outbox: TeamOutbox[] }
+export interface TeamProjectIn { name: string; owner: string; email: string; repo: string; specText: string; weeks: number; endDate: string; tasks: { title: string; week: number; criteria: string }[]; createRepo: boolean; createItems: boolean; mailTasks: boolean }
+
 export interface ClaudeDashboard {
   range: string; totals: ClaudeTotals; previous: ClaudeTotals; active: string | null; since: number
   series: { ts: number; requests: number; cost: number; input: number; output: number }[]
@@ -227,6 +243,12 @@ export const api = {
   azStatus: () => request<AzStatus>("/api/az/status"),
   azLogin: () => request<{ code: string; url: string }>("/api/az/login", { method: "POST" }),
   azLogout: () => request<void>("/api/az/login", { method: "DELETE" }),
+  vscodeUsage: (days: number) => request<VscodeUsageReport>(`/api/claude/vscode-usage?days=${days}`),
+  teamStatus: () => request<TeamReviewStatus>("/api/team-review/status"),
+  teamPost: (path: string, body: unknown) => request<Record<string, unknown>>(`/api/team-review/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  teamAdd: (b: TeamProjectIn) => request<Record<string, unknown>>("/api/team-review/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }),
+  teamRemove: (name: string) => request<Record<string, unknown>>(`/api/team-review/projects/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  teamLive: (live: boolean) => request<Record<string, unknown>>("/api/team-review/live", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ live }) }),
   claudeStatus: () => request<ClaudeStatus>("/api/claude/status"),
   claudeDashboard: (range: string, account: string) => request<ClaudeDashboard>(`/api/claude/dashboard?range=${range}&account=${encodeURIComponent(account)}`),
   setFeatureModel: (feature: string, model: string | null) =>
@@ -391,6 +413,8 @@ export const api = {
     form.append("file", file);
     return request("/api/files/upload-one", { method: "POST", body: form });
   },
+  clarify: (question: string, project?: string | null, repository?: string | null) =>
+    request<{ options: string[] }>("/api/ask/clarify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, project: project ?? undefined, repository: repository ?? undefined }) }),
   askProgress: (id: string) => request<AskProgress>(`/api/ask/progress/${id}`),
   ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = [], uploads: string[] = []) =>
     request<AskResponse>("/api/ask", {

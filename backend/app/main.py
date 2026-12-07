@@ -20,9 +20,14 @@ from .auth.microsoft_auth import MicrosoftAuth
 from .azure_devops.client import AzureDevOpsError
 from .claude.claude_code_service import ClaudeCodeService
 from .config import Settings, get_settings
-from .routes import auth_routes, az_routes, file_routes, azure_routes, chat_routes, automation_routes, claude_routes, gitshield_routes, meeting_routes, portal_routes, radar_routes, trends_routes
+from .routes import team_review_routes, auth_routes, az_routes, file_routes, azure_routes, chat_routes, automation_routes, claude_routes, gitshield_routes, meeting_routes, portal_routes, radar_routes, trends_routes
 from .services.claude_switcher import AccountSwitcher
 from .services.claude_usage import ClaudeUsage, LimitsCache
+from .services.vscode_usage import VscodeUsage
+from .services.team_review import TeamReview
+from .services.sheet_source import SheetSource
+from .azure_devops.client import AzureDevOpsClient
+from .services.azure_cli import get_access_token as _az_token
 from .services.usage_sheet import UsageSheet
 from .services.rate_limit import RateLimiter
 from .services.session_store import PendingFlowStore, SessionStore
@@ -92,6 +97,35 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.claude_switch_percent,
     )
     switch_task = asyncio.create_task(app.state.switcher.run_forever()) if settings.shared_claude_tokens else None
+    # Which Claude account VS Code is signed in as on THIS PC, sampled from Claude Code's local file and kept day by day (no token is read).
+    app.state.vscode_usage = VscodeUsage(os.getenv("VSCODE_USAGE_FILE") or str(Path(__file__).resolve().parents[2] / "data" / "vscode_usage.jsonl"), os.getenv("PC_USER_NAME", "Madhavan"))
+    async def _watch_limits() -> None:
+        """Every minute: each shared account's live weekly %, saved, so we can tell whose token the messages from this PC went through."""
+        tokens = dict(settings.shared_claude_tokens)
+        while tokens:
+            try:
+                got = await asyncio.gather(*(app.state.claude_limits.get(app.state.http, label, tok) for label, tok in tokens.items()))
+                app.state.vscode_usage.record_limits({label: lim for label, lim in zip(tokens, got) if lim})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("account limit watch failed (%s)", type(exc).__name__)
+            await asyncio.sleep(60)
+
+    limits_task = asyncio.create_task(_watch_limits())
+
+    # TeamPulse tech lead: reads the two developers' repos with the az CLI sign-in on this PC, scores pushes, e-mails feedback.
+    # It stays in TEST MODE (nothing created or sent) until an admin switches it live.
+    async def _ado_token() -> str:
+        return await _az_token(None)
+
+    app.state.team_review = TeamReview(
+        AzureDevOpsClient(app.state.http, _ado_token, settings.azure_devops_api_version), app.state.claude, claude_mailer,
+        os.getenv("TEAM_REVIEW_FILE") or str(Path(__file__).resolve().parents[2] / "data" / "team_review.json"), model=settings.radar_model or None)
+    app.state.sheets = SheetSource(app.state.http, str(Path(__file__).resolve().parents[2] / "data" / "sheets.json"),
+                                   [("Innovative ideas", os.getenv("IDEAS_SHEET_URL", ""))] if os.getenv("IDEAS_SHEET_URL") else [])  # the sheet link is a setting, not code
+    team_task = asyncio.create_task(app.state.team_review.run_forever()) if os.getenv("TEAMPULSE_ENABLED", "0" if os.getenv("RENDER") else "1") != "0" else None  # off on Render by default: it needs the az CLI of the PC, and a second copy would mail twice
+    vscode_task = asyncio.create_task(app.state.vscode_usage.run_forever())
     app.state.usage_sheet = UsageSheet(app.state.http, app.state.claude_limits, dict(settings.shared_claude_tokens), settings.usage_sheet_url, settings.usage_sheet_secret, settings.usage_report_hour, settings.radar_tz)
     usage_task = asyncio.create_task(app.state.usage_sheet.run_forever()) if app.state.usage_sheet.enabled() else None  # each day after USAGE_REPORT_HOUR: the accounts' usage goes into the team sheet
 
@@ -165,6 +199,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         if switch_task:
             switch_task.cancel()
+        vscode_task.cancel()
+        limits_task.cancel()
+        if team_task:
+            team_task.cancel()
         if usage_task:
             usage_task.cancel()
         if radar_task:
@@ -240,6 +278,7 @@ def create_app() -> FastAPI:
     app.include_router(chat_routes.router)
     app.include_router(file_routes.router)
     app.include_router(claude_routes.router)
+    app.include_router(team_review_routes.router)
     app.include_router(az_routes.router)
     app.include_router(trends_routes.router)
     app.include_router(radar_routes.router)

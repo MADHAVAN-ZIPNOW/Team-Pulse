@@ -56,6 +56,14 @@ services:
         sync: false
       - key: USAGE_REPORT_HOUR         # each day after this hour (RADAR_TZ) the Claude accounts' usage is written to the sheet
         value: "17"
+      - key: TEAMPULSE_MANAGER_EMAIL   # TeamPulse stays off on Render unless TEAMPULSE_ENABLED=1; these are its recipients
+        sync: false
+      - key: TEAMPULSE_DOSECIRCLE_EMAIL
+        sync: false
+      - key: TEAMPULSE_USEITUP_EMAIL
+        sync: false
+      - key: IDEAS_SHEET_URL           # Google Sheet the chat can answer from (Anyone with the link can view)
+        sync: false
       - key: COOKIE_SECURE
         value: "true"
       - key: MEETING_AGENT_ENABLED

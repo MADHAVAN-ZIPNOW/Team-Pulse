@@ -214,6 +214,10 @@ class LimitsCache:
         self._at: dict[str, float] = {}
         self._lock = asyncio.Lock()
 
+    def peek(self, label: str) -> dict | None:
+        """The last limits read for this account (any age), without asking Anthropic."""
+        return self._data.get(label)
+
     async def get(self, http, label: str, token: str, force: bool = False) -> dict | None:
         async with self._lock:
             if force or time.time() - self._at.get(label, 0) > _LIMITS_TTL:

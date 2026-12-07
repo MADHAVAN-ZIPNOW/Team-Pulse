@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude" | "gitshield";
+export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude" | "vscode" | "teamreview" | "gitshield";
 
 const ICON_PROPS = { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
 
@@ -28,6 +28,14 @@ const ITEMS: { id: PageId; label: string; hint: string; icon: ReactNode }[] = [
   {
     id: "claude", label: "Claude Monitor", hint: "Spend, usage, limits and alerts for Claude accounts",
     icon: <svg {...ICON_PROPS}><rect x="3" y="3" width="7" height="9" rx="1" /><rect x="14" y="3" width="7" height="5" rx="1" /><rect x="14" y="12" width="7" height="9" rx="1" /><rect x="3" y="16" width="7" height="5" rx="1" /></svg>,
+  },
+  {
+    id: "vscode", label: "Claude on this PC", hint: "Which account VS Code uses here, and how much of it you used",
+    icon: <svg {...ICON_PROPS}><rect x="3" y="4" width="18" height="12" rx="1" /><path d="M8 20h8M12 16v4" /></svg>,
+  },
+  {
+    id: "teamreview", label: "Team Reviews", hint: "Give a person a project: TeamPulse tracks, scores and mails feedback",
+    icon: <svg {...ICON_PROPS}><circle cx="9" cy="8" r="3" /><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" /><path d="M17 11l2 2 3-3" /></svg>,
   },
   {
     id: "gitshield", label: "GIT SHIELD", hint: "Security of every GitHub repository, behind your approval",
@@ -59,7 +67,7 @@ export function SideNav({ page, onSelect, isAdmin = false }: { page: PageId; onS
         <svg {...ICON_PROPS}><path d="M4 6h16M4 12h16M4 18h16" /></svg>
       </button>
       <ul className="flex flex-col">
-        {ITEMS.filter((it) => it.id !== "claude" || isAdmin).map((it) => {
+        {ITEMS.filter((it) => (it.id !== "claude" && it.id !== "vscode" && it.id !== "teamreview") || isAdmin).map((it) => {
           const active = page === it.id;
           return (
             <li key={it.id}>

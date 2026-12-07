@@ -10,19 +10,21 @@ import { MeetingsPage } from "./MeetingsPage";
 import { AutomationPage } from "./AutomationPage";
 import { MicroPage } from "./MicroPage";
 import { ClaudeDashboardPage } from "./ClaudeDashboardPage";
+import { VscodeUsagePage } from "./VscodeUsagePage";
+import { TeamReviewPage } from "./TeamReviewPage";
 import { GitShieldPage } from "./GitShieldPage";
 
 export function MainPage({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [page, setPage] = useState<PageId>(() => (window.location.hash === "#/trends" ? "trends" : window.location.hash === "#/meetings" ? "meetings" : window.location.hash === "#/radar" ? "radar" : window.location.hash === "#/automation" ? "automation" : window.location.hash === "#/micro" ? "micro" : window.location.hash === "#/claude" ? "claude" : window.location.hash === "#/gitshield" ? "gitshield" : "assistant"));
+  const [page, setPage] = useState<PageId>(() => (window.location.hash === "#/trends" ? "trends" : window.location.hash === "#/meetings" ? "meetings" : window.location.hash === "#/radar" ? "radar" : window.location.hash === "#/automation" ? "automation" : window.location.hash === "#/micro" ? "micro" : window.location.hash === "#/claude" ? "claude" : window.location.hash === "#/vscode" ? "vscode" : window.location.hash === "#/teamreview" ? "teamreview" : window.location.hash === "#/gitshield" ? "gitshield" : "assistant"));
   const selectPage = (p: PageId) => {
     setPage(p);
-    window.history.replaceState(null, "", p === "trends" ? "#/trends" : p === "meetings" ? "#/meetings" : p === "radar" ? "#/radar" : p === "automation" ? "#/automation" : p === "micro" ? "#/micro" : p === "claude" ? "#/claude" : p === "gitshield" ? "#/gitshield" : "#/");
+    window.history.replaceState(null, "", p === "trends" ? "#/trends" : p === "meetings" ? "#/meetings" : p === "radar" ? "#/radar" : p === "automation" ? "#/automation" : p === "micro" ? "#/micro" : p === "claude" ? "#/claude" : p === "vscode" ? "#/vscode" : p === "teamreview" ? "#/teamreview" : p === "gitshield" ? "#/gitshield" : "#/");
   };
   // The Claude Monitor dashboard is for admins only (ADMIN_EMAILS on the server).
   const claudeStatus = useAsync(() => api.claudeStatus(), []);
   const isAdmin = claudeStatus.data?.isAdmin === true;
   useEffect(() => {
-    if (page === "claude" && claudeStatus.data && !isAdmin) selectPage("assistant");
+    if ((page === "claude" || page === "vscode" || page === "teamreview") && claudeStatus.data && !isAdmin) selectPage("assistant");
   }, [page, claudeStatus.data, isAdmin]);
   const [view, setView] = useState<"chat">("chat");
   const [welcome, setWelcome] = useState(() => {
@@ -54,7 +56,11 @@ export function MainPage({ user, onLogout }: { user: User; onLogout: () => void 
       )}
       <div className="flex min-h-0 flex-1">
         <SideNav page={page} onSelect={selectPage} isAdmin={isAdmin} />
-        {page === "claude" ? (!isAdmin ? <main className="flex-1" /> :
+        {page === "teamreview" ? (!isAdmin ? <main className="flex-1" /> :
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><TeamReviewPage /></main>
+        ) : page === "vscode" ? (!isAdmin ? <main className="flex-1" /> :
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><VscodeUsagePage /></main>
+        ) : page === "claude" ? (!isAdmin ? <main className="flex-1" /> :
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><ClaudeDashboardPage /></main>
         ) : page === "automation" ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><AutomationPage /></main>

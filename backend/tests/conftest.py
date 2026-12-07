@@ -1,3 +1,10 @@
+import os
+
+# TeamPulse addresses for the tests (a developer's real .env must never leak into them)
+os.environ["TEAMPULSE_MANAGER_EMAIL"] = "manager@example.com"
+os.environ["TEAMPULSE_DOSECIRCLE_EMAIL"] = "monika@example.com"
+os.environ["TEAMPULSE_USEITUP_EMAIL"] = "abinaya@example.com"
+
 import pytest
 
 from app.config import get_settings

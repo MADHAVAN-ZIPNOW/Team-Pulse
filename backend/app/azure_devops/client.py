@@ -249,10 +249,27 @@ class AzureDevOpsClient:
     async def get_repository(self, organization: str, project: str, repository: str) -> dict[str, Any]:
         return await self._get_json(build_url(organization, "git", "repositories", repository, project=project))
 
+    async def list_builds(self, organization: str, project: str, repo_id: str, top: int = 10) -> list[dict[str, Any]]:
+        """Newest pipeline runs of one repository (read-only)."""
+        url = build_url(organization, "build", "builds", project=project)
+        data = await self._get_json(url, {"repositoryId": repo_id, "repositoryType": "TfsGit", "$top": top, "queryOrder": "queueTimeDescending"})
+        return data.get("value") or []
+
     async def list_branches(self, organization: str, project: str, repository: str) -> list[dict[str, Any]]:
         url = build_url(organization, "git", "repositories", repository, "refs", project=project)
         data = await self._get_json(url, {"filter": "heads/", "$top": 200})
         return data.get("value") or []
+
+    async def list_branch_commits(self, organization: str, project: str, repository: str, branch: str, top: int = 50) -> list[dict[str, Any]]:
+        """Newest commits of one branch (read-only)."""
+        url = build_url(organization, "git", "repositories", repository, "commits", project=project)
+        data = await self._get_json(url, {"searchCriteria.itemVersion.version": branch, "searchCriteria.$top": top})
+        return data.get("value") or []
+
+    async def get_commit_changes(self, organization: str, project: str, repository: str, commit_id: str) -> list[dict[str, Any]]:
+        url = build_url(organization, "git", "repositories", repository, "commits", commit_id, "changes", project=project)
+        data = await self._get_json(url, {"$top": 200})
+        return data.get("changes") or []
 
     async def list_items(
         self, organization: str, project: str, repository: str, path: str, branch: str | None, recursive: bool
@@ -322,7 +339,7 @@ class AzureDevOpsClient:
 
     async def create_work_item(
         self, organization: str, project: str, work_item_type: str, title: str, *, description: str = "",
-        acceptance_criteria: str = "", hours: float | None = None, parent_id: int | None = None, tags: str = "",
+        acceptance_criteria: str = "", hours: float | None = None, parent_id: int | None = None, tags: str = "", assigned_to: str = "",
     ) -> dict[str, Any]:
         """Creates one work item, optionally as a child of parent_id. Returns Azure DevOps' answer (id, fields, _links)."""
         def html(text: str) -> str:
@@ -339,11 +356,30 @@ class AzureDevOpsClient:
             ops.append({"op": "add", "path": "/fields/Microsoft.VSTS.Scheduling.RemainingWork", "value": hours})
         if tags:
             ops.append({"op": "add", "path": "/fields/System.Tags", "value": tags})
+        if assigned_to:
+            ops.append({"op": "add", "path": "/fields/System.AssignedTo", "value": assigned_to})
         if parent_id is not None:
             parent_url = build_url(organization, "wit", "workItems", str(int(parent_id)))
             ops.append({"op": "add", "path": "/relations/-", "value": {"rel": "System.LinkTypes.Hierarchy-Reverse", "url": parent_url}})
         url = build_url(organization, "wit", "workitems", project=project) + "/$" + quote(work_item_type, safe="")
         resp = await self._write("POST", url, ops, content_type="application/json-patch+json")
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise AzureDevOpsError("Azure DevOps returned an unreadable response.", 502) from exc
+
+    async def update_work_item_description(self, organization: str, work_item_id: int, text: str) -> None:
+        esc = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r\n", "\n").replace("\n", "<br>")
+        ops = [{"op": "add", "path": "/fields/System.Description", "value": esc}]
+        await self._write("PATCH", build_url(organization, "wit", "workitems", str(int(work_item_id))), ops, content_type="application/json-patch+json")
+
+    async def set_work_item_iteration(self, organization: str, work_item_id: int, iteration_path: str) -> None:
+        ops = [{"op": "add", "path": "/fields/System.IterationPath", "value": iteration_path}]
+        await self._write("PATCH", build_url(organization, "wit", "workitems", str(int(work_item_id))), ops, content_type="application/json-patch+json")
+
+    async def create_repository(self, organization: str, project: str, name: str) -> dict[str, Any]:
+        url = build_url(organization, "git", "repositories", project=project)
+        resp = await self._write("POST", url, {"name": name[:100]})
         try:
             return resp.json()
         except ValueError as exc:

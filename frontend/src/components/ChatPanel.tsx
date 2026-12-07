@@ -33,6 +33,24 @@ const MAX_LEN = 2000;
 
 interface Msg { role: "user" | "assistant"; text: string; note?: string }
 
+interface Session { id: string; title: string; pinned: boolean; renamed: boolean; updated: number; messages: Msg[] }
+const MAX_SESSIONS = 60;
+const sessKey = (u: string) => `pra_sessions_v1:${u || "me"}`;
+function loadSessions(u: string): Session[] {
+  try { const v = JSON.parse(localStorage.getItem(sessKey(u)) ?? "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function saveSessions(u: string, list: Session[]) {
+  const keep = [...list.filter((x) => x.pinned), ...list.filter((x) => !x.pinned)].slice(0, MAX_SESSIONS);
+  try { localStorage.setItem(sessKey(u), JSON.stringify(keep.map((x) => ({ ...x, messages: x.messages.slice(-40).map((m) => ({ ...m, text: m.text.slice(0, 6000) })) })))); } catch { /* storage may be full or blocked */ }
+}
+/** A few words, or a broken sentence: worth asking what the person means. Known commands go straight through. */
+const COMMAND = /^(sheets?|go live|test mode|review|status|summary|manager|progress|short|guide|brief|connect|add|remove|disconnect|create|teampulse|team pulse)\b/i;
+function isVague(q: string) {
+  const t = q.trim();
+  if (!t || t.startsWith("/") || COMMAND.test(t) || /https?:[/][/]/i.test(t) || /#?[0-9]{3,}/.test(t)) return false;
+  return t.split(/\s+/).filter(Boolean).length <= 3;
+}
+
 function CopilotBadge({ size = 28 }: { size?: number }) {
   return (
     <span
@@ -169,16 +187,39 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     try { return localStorage.getItem("pra_voice_lang") === "ta-IN" ? "ta-IN" : "en-IN"; } catch { return "en-IN"; }
   });
   const [lastQuestion, setLastQuestion] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<Session[]>(() => loadSessions(userName));
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [histFilter, setHistFilter] = useState("");
+  const [renaming, setRenaming] = useState<{ id: string; text: string } | null>(null);
+  const [ask, setAsk] = useState<{ typed: string; options: string[] | null; own: string } | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
   // A new PR starts a fresh conversation.
   useEffect(() => {
     setMessages([]);
+    setActiveId(null);
     setError(null);
     setInput("");
     setAttached([]);
   }, [prId, scope?.organization, scope?.project, scope?.repository]);
+
+  // every conversation is saved as a session (this browser only), so it can be reopened, pinned, renamed or deleted
+  useEffect(() => {
+    if (messages.length === 0 || busy) return;
+    setSessions((list) => {
+      const id = activeId ?? crypto.randomUUID();
+      if (!activeId) setActiveId(id);
+      const first = messages.find((m) => m.role === "user")?.text.replace(/^(📎[^\n]*\n)+/, "").trim() ?? "New chat";
+      const old = list.find((x) => x.id === id);
+      const next: Session = { id, title: old?.renamed ? old.title : first.slice(0, 48) || "New chat", pinned: old?.pinned ?? false, renamed: old?.renamed ?? false, updated: Date.now(), messages };
+      const out = [next, ...list.filter((x) => x.id !== id)];
+      saveSessions(userName, out);
+      return out;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, busy]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -222,6 +263,36 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     }
   }
 
+  function newChat() { setMessages([]); setActiveId(null); setError(null); setShowHistory(false); }
+  function openSession(x: Session) { setMessages(x.messages); setActiveId(x.id); setError(null); setShowHistory(false); }
+  function patchSession(id: string, f: (x: Session) => Session) {
+    setSessions((l) => { const out = l.map((x) => (x.id === id ? f(x) : x)); saveSessions(userName, out); return out; });
+  }
+  function removeSession(x: Session) {
+    if (!window.confirm(`Delete "${x.title}"? This cannot be undone.`)) return;
+    setSessions((l) => { const out = l.filter((y) => y.id !== x.id); saveSessions(userName, out); return out; });
+    if (x.id === activeId) newChat();
+  }
+  function commitRename() {
+    if (!renaming) return;
+    const title = renaming.text.trim().slice(0, 60);
+    if (title) patchSession(renaming.id, (x) => ({ ...x, title, renamed: true }));
+    setRenaming(null);
+  }
+  /** Typed only a few words: ask Claude what it might mean and let the person pick one of three, or write the real question. */
+  async function submit(question: string) {
+    const q = question.trim();
+    if (!q || !scope || busy) return;
+    if (!isVague(q)) { void send(q); return; }
+    setAsk({ typed: q, options: null, own: q });
+    try {
+      const r = await api.clarify(q, scope.project, scope.repository);
+      if (!r.options.length) { setAsk(null); void send(q); return; }
+      setAsk({ typed: q, options: r.options, own: q });
+    } catch { setAsk(null); void send(q); }
+  }
+  function choose(text: string) { setAsk(null); void send(text); }
+
   async function send(question: string, addUserMessage = true) {
     const q = question.trim();
     if (!q || !scope || busy) return;
@@ -254,19 +325,18 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
   const empty = messages.length === 0 && !busy;
 
   return (
-    <div className="flex h-[78vh] min-h-[420px] flex-col overflow-hidden lg:h-full rounded-2xl border border-slate-800 bg-white shadow-sm">
+    <div className="relative flex h-[78vh] min-h-[420px] flex-col overflow-hidden lg:h-full rounded-2xl border border-slate-800 bg-white shadow-sm">
       {/* thin toolbar: who Claude works as, and a new-chat button */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-950/60 px-4 py-2">
         <CopilotBadge size={22} />
         <span className="text-sm font-semibold text-slate-200">{target ? `Ask Claude · ${target}` : "Ask Claude"}</span>
-        {messages.length > 0 && (
-          <button
-            onClick={() => { setMessages([]); setError(null); }}
-            className="ml-auto rounded-full border border-slate-700 px-3 py-1 text-xs font-medium text-slate-300 hover:bg-white"
-          >
-            + New chat
+        <div className="ml-auto flex items-center gap-2">
+          <button onClick={() => setShowHistory((v) => !v)} aria-pressed={showHistory}
+            className={`rounded-full border px-3 py-1 text-xs font-medium hover:bg-white ${showHistory ? "border-sky-500 text-sky-700" : "border-slate-700 text-slate-300"}`}>
+            🕘 History{sessions.length ? ` (${sessions.length})` : ""}
           </button>
-        )}
+          <button onClick={newChat} className="rounded-full border border-slate-700 px-3 py-1 text-xs font-medium text-slate-300 hover:bg-white">+ New chat</button>
+        </div>
       </div>
       {(claude.data?.required || az.data?.enabled) && (
         <div className="border-b border-slate-800 px-4 py-1.5">
@@ -288,6 +358,70 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
               {az.data?.enabled && <div className="min-w-0 flex-1 basis-80"><AzAccount status={az.data} onChanged={az.reload} /></div>}
             </div>
           )}
+        </div>
+      )}
+
+      {showHistory && (
+        <div className="absolute inset-y-0 left-0 z-20 flex w-72 max-w-[85%] flex-col border-r border-slate-800 bg-white shadow-xl">
+          <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+            <b className="text-sm text-slate-100">Chat history</b>
+            <button onClick={() => setShowHistory(false)} aria-label="Close history" className="rounded px-2 text-slate-500 hover:bg-slate-950">×</button>
+          </div>
+          <input value={histFilter} onChange={(e) => setHistFilter(e.target.value)} placeholder="Search chats…" className="m-2 rounded-lg border border-slate-700 px-2 py-1.5 text-xs outline-none" />
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+            {sessions.length === 0 && <p className="p-3 text-xs text-slate-500">No saved chats yet. Every conversation is saved here (in this browser) so you can come back to it.</p>}
+            {[...sessions].filter((x) => x.title.toLowerCase().includes(histFilter.toLowerCase())).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated).map((x) => (
+              <div key={x.id} className={`group mb-1 rounded-lg border px-2 py-1.5 ${x.id === activeId ? "border-sky-500 bg-sky-950/20" : "border-transparent hover:bg-slate-950"}`}>
+                {renaming?.id === x.id ? (
+                  <input autoFocus value={renaming.text} onChange={(e) => setRenaming({ id: x.id, text: e.target.value })} onBlur={commitRename}
+                    onKeyDown={(e) => { if (e.key === "Enter") commitRename(); if (e.key === "Escape") setRenaming(null); }}
+                    className="w-full rounded border border-sky-500 px-1.5 py-1 text-xs outline-none" />
+                ) : (
+                  <button onClick={() => openSession(x)} className="block w-full truncate text-left text-xs font-medium text-slate-100" title={x.title}>{x.pinned ? "📌 " : ""}{x.title}</button>
+                )}
+                <div className="mt-0.5 flex items-center gap-1 text-[10px] text-slate-500">
+                  <span>{new Date(x.updated).toLocaleDateString([], { month: "short", day: "numeric" })} · {x.messages.length} msgs</span>
+                  <span className="ml-auto flex gap-0.5 opacity-70 group-hover:opacity-100">
+                    <button onClick={() => patchSession(x.id, (y) => ({ ...y, pinned: !y.pinned }))} title={x.pinned ? "Unpin" : "Pin to the top"} className="rounded px-1 hover:bg-slate-800">{x.pinned ? "Unpin" : "Pin"}</button>
+                    <button onClick={() => setRenaming({ id: x.id, text: x.title })} title="Rename" className="rounded px-1 hover:bg-slate-800">Rename</button>
+                    <button onClick={() => removeSession(x)} title="Delete" className="rounded px-1 text-red-500 hover:bg-red-950/30">Delete</button>
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {ask && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="What do you mean?">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-700 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-100">What do you mean?</h3>
+                <p className="mt-0.5 text-xs text-slate-500">You wrote “{ask.typed}”. Pick the question you meant, or write it yourself.</p>
+              </div>
+              <button onClick={() => setAsk(null)} aria-label="Close" className="rounded px-2 text-lg text-slate-500 hover:bg-slate-950">×</button>
+            </div>
+            {ask.options === null ? (
+              <div className="mt-4 flex items-center gap-3 text-sm text-slate-500"><MsLoader size={20} />Finding what you could mean…</div>
+            ) : (
+              <div className="mt-3 space-y-2">
+                {ask.options.map((o, i) => (
+                  <button key={i} onClick={() => choose(o)} className="flex w-full items-start gap-3 rounded-xl border border-slate-700 px-3 py-2.5 text-left text-sm text-slate-100 hover:border-sky-500 hover:bg-sky-950/20">
+                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-600 text-[11px] font-semibold text-white">{i + 1}</span>{o}
+                  </button>
+                ))}
+                <div className="rounded-xl border border-slate-700 px-3 py-2.5">
+                  <div className="mb-1.5 flex items-center gap-3 text-sm font-medium text-slate-100">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-600 text-[11px] font-semibold text-white">{ask.options.length + 1}</span>None of these - I will write my question
+                  </div>
+                  <textarea value={ask.own} onChange={(e) => setAsk({ ...ask, own: e.target.value })} rows={2} maxLength={MAX_LEN} placeholder="Write your actual question here…"
+                    className="w-full resize-none rounded-lg border border-slate-700 px-2 py-1.5 text-sm outline-none focus:border-sky-500" />
+                  <div className="mt-2 text-right"><button disabled={!ask.own.trim()} onClick={() => choose(ask.own)} className="rounded-full bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50">Send my question</button></div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -369,7 +503,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
           className="mx-auto w-full max-w-3xl"
           onSubmit={(e) => {
             e.preventDefault();
-            void send(input);
+            void submit(input);
           }}
         >
           {(attached.length > 0 || upError) && (
@@ -408,7 +542,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  void send(input);
+                  void submit(input);
                 }
               }}
               placeholder={needsToken ? "Connect your Claude account first" : `Message Claude about ${target}…`}
