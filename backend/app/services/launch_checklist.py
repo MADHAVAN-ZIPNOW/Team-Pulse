@@ -66,15 +66,44 @@ Rules:
 """
 
 
+# Sheet layout: row 1 = header (Checklist | product | product ...); then each section is a heading row followed by its item rows.
+LAYOUT: list[tuple[str, Any]] = []  # ("h", "1. Section") or ("i", item number)
+_n = 0
+for _k, (_sec, _items) in enumerate(SECTIONS, start=1):
+    LAYOUT.append(("h", f"{_k}. {_sec}"))
+    for _ in _items:
+        _n += 1
+        LAYOUT.append(("i", _n))
+
+
+def fresh_values(products: list[str] | None = None, carry: dict[str, dict[str, str]] | None = None) -> list[list[Any]]:
+    products = products or []
+    rows: list[list[Any]] = [["Checklist"] + products]
+    for kind, v in LAYOUT:
+        if kind == "h":
+            rows.append([v] + [""] * len(products))
+        else:
+            name = ITEMS[v - 1][1]
+            rows.append([name] + [(carry or {}).get(p, {}).get(name.lower(), "") for p in products])
+    return rows
+
+
+def item_rows(vals: list[list[Any]]) -> dict[int, int]:
+    """item number -> index in vals, found by the item's text (so a re-ordered sheet still works)."""
+    where = {str(r[0]).strip().lower(): i for i, r in enumerate(vals) if i and r}
+    return {n: where[it.lower()] for n, (_, it) in enumerate(ITEMS, start=1) if it.lower() in where}
+
+
 def progress(values: list[list[Any]]) -> dict[str, tuple[int, int]]:
-    """product -> (done, total) over the checklist rows (columns after Item)."""
-    if not values or len(values[0]) < 3:
+    """product -> (done, total) over the checklist item rows (columns after the first)."""
+    if not values or len(values[0]) < 2:
         return {}
+    rows = list(item_rows(values).values())
     out = {}
-    for c in range(2, len(values[0])):
+    for c in range(1, len(values[0])):
         name = str(values[0][c]).strip()
         if name:
-            col = [str(r[c]).strip().lower() if c < len(r) else "" for r in values[1:]]
+            col = [str(values[r][c]).strip().lower() if c < len(values[r]) else "" for r in rows]
             out[name] = (sum(1 for v in col if v == "done"), sum(1 for v in col if v != "n/a"))
     return out
 
@@ -99,33 +128,69 @@ class Checklist(ExcelLog):
             raise ValueError("That link is not an Excel file you can open.")
         self._book = f"/drives/{drive}/items/{item['id']}/workbook"
 
-    async def _ensure(self, name: str, values: list[list[Any]]) -> bool:
-        tabs = {w["name"] for w in (await self._call("GET", f"{self._book}/worksheets?$select=name", "list the Excel tabs")).get("value", [])}
-        if name in tabs:
-            return False
-        await self._call("POST", f"{self._book}/worksheets/add", "add an Excel tab", {"name": name})
-        await self._put(name, values)
-        return True
+    def _sheet(self, name: str) -> str:
+        return f"{self._book}/worksheets('{quote(name)}')"
 
-    async def _put(self, name: str, values: list[list[Any]]) -> None:
+    async def _tabs(self) -> set[str]:
+        return {w["name"] for w in (await self._call("GET", f"{self._book}/worksheets?$select=name", "list the Excel tabs")).get("value", [])}
+
+    async def _put(self, name: str, values: list[list[Any]], clear: bool = False) -> None:
         width = max(len(r) for r in values)
         rows = [list(r) + [""] * (width - len(r)) for r in values]
-        addr = f"A1:{_col(width)}{len(rows)}"
-        sheet = f"{self._book}/worksheets('{quote(name)}')"
-        await self._call("PATCH", f"{sheet}/range(address='{addr}')", "write the Excel tab", {"values": rows})
-        try:  # header row in bold, columns wide enough to read
-            await self._call("PATCH", f"{sheet}/range(address='A1:{_col(width)}1')/format/font", "format the header", {"bold": True})
-            await self._call("PATCH", f"{sheet}/range(address='A:{_col(width)}')/format", "size the columns", {"columnWidth": 150})
-        except Exception:  # noqa: BLE001 - looks only
+        sheet = self._sheet(name)
+        if clear:
+            await self._call("POST", f"{sheet}/range(address='A1:Z300')/clear", "clear the old layout", {"applyTo": "All"})
+        await self._call("PATCH", f"{sheet}/range(address='A1:{_col(width)}{len(rows)}')", "write the Excel tab", {"values": rows})
+
+    async def _style(self, name: str, values: list[list[Any]]) -> None:
+        """Header and section headings bold on a shaded band, items indented. Looks only, so a failure here is ignored."""
+        sheet, width = self._sheet(name), max(len(r) for r in values)
+        last = _col(width)
+        try:
+            await self._call("PATCH", f"{sheet}/range(address='A1:{last}1')/format/font", "format", {"bold": True})
+            await self._call("PATCH", f"{sheet}/range(address='A1:{last}1')/format/fill", "format", {"color": "#1F4E79"})
+            await self._call("PATCH", f"{sheet}/range(address='A1:{last}1')/format/font", "format", {"bold": True, "color": "#FFFFFF"})
+            await self._call("PATCH", f"{sheet}/range(address='A:A')/format", "format", {"columnWidth": 330})
+            if width > 1:
+                await self._call("PATCH", f"{sheet}/range(address='B:{last}')/format", "format", {"columnWidth": 110, "horizontalAlignment": "Center"})
+            at = 2
+            for kind, v in LAYOUT:
+                if kind == "h":
+                    await self._call("PATCH", f"{sheet}/range(address='A{at}:{last}{at}')/format/fill", "format", {"color": "#DDEBF7"})
+                    await self._call("PATCH", f"{sheet}/range(address='A{at}:{last}{at}')/format/font", "format", {"bold": True})
+                else:
+                    await self._call("PATCH", f"{sheet}/range(address='A{at}')/format", "format", {"indentLevel": 2})
+                at += 1
+        except Exception:  # noqa: BLE001
             pass
 
     async def load(self) -> tuple[list[list[Any]], bool]:
-        """The checklist values (header + one row per item); creates the tabs on first use. Second value: tabs were just created."""
-        fresh = await self._ensure(TAB, [["Section", "Item"]] + [[s, i] for s, i in ITEMS])
-        await self._ensure(STAGES_TAB, STAGES)
-        used = await self._call("GET", f"{self._book}/worksheets('{quote(TAB)}')/usedRange?$select=values", "read the checklist")
-        vals = [list(r) for r in (used.get("values") or [])]
-        return vals, fresh
+        """The checklist values; creates the tabs on first use and converts the first (flat) layout. Second value: laid out just now."""
+        tabs = await self._tabs()
+        laid = False
+        if lc_tab := (TAB in tabs):
+            used = await self._call("GET", f"{self._sheet(TAB)}/usedRange?$select=values", "read the checklist")
+            vals = [list(r) for r in (used.get("values") or [])]
+            if vals and len(vals[0]) > 1 and str(vals[0][1]).strip() == "Item":  # the first layout (Section | Item | products): carry the ticks over
+                products = [str(h).strip() for h in vals[0][2:] if str(h).strip()]
+                carry = {str(vals[0][2 + j]).strip(): {str(r[1]).strip().lower(): str(r[2 + j]) for r in vals[1:] if len(r) > 2 + j and str(r[1]).strip() and str(r[2 + j]).strip()}
+                         for j in range(len(vals[0]) - 2) if str(vals[0][2 + j]).strip()}
+                vals = fresh_values(products, carry)
+                await self._put(TAB, vals, clear=True)
+                await self._style(TAB, vals)
+                laid = True
+        if not lc_tab:
+            await self._call("POST", f"{self._book}/worksheets/add", "add an Excel tab", {"name": TAB})
+            vals = fresh_values()
+            await self._put(TAB, vals)
+            await self._style(TAB, vals)
+            laid = True
+        if STAGES_TAB not in tabs:
+            await self._call("POST", f"{self._book}/worksheets/add", "add an Excel tab", {"name": STAGES_TAB})
+            await self._put(STAGES_TAB, STAGES)
+            await self._call("PATCH", f"{self._sheet(STAGES_TAB)}/range(address='A1:C1')/format/font", "format", {"bold": True})
+            await self._call("PATCH", f"{self._sheet(STAGES_TAB)}/range(address='A:C')/format", "format", {"columnWidth": 200})
+        return vals, laid
 
     async def apply(self, vals: list[list[Any]], add: list[str], updates: list[dict[str, Any]]) -> tuple[list[str], int]:
         """Adds product columns and sets cells; returns (products added, cells changed)."""
@@ -140,15 +205,16 @@ class Checklist(ExcelLog):
         vals[0] = header
         for r in vals[1:]:
             r += [""] * (width - len(r))
+        where = item_rows(vals)
         changed = 0
         for u in updates:
             try:
-                row = int(u.get("item"))
+                row = where.get(int(u.get("item")), -1)
             except (TypeError, ValueError):
                 continue
-            col = next((i for i, h in enumerate(header) if i >= 2 and h.lower() == str(u.get("product", "")).strip().lower()), -1)
+            col = next((i for i, h in enumerate(header) if i >= 1 and h.lower() == str(u.get("product", "")).strip().lower()), -1)
             status = next((s for s in STATUSES if s.lower() == str(u.get("status", "")).strip().lower()), "")
-            if col < 0 or not status or not 1 <= row <= len(ITEMS):
+            if col < 0 or not status or row < 0:
                 continue
             new = "" if status == "Not Started" else status
             if str(vals[row][col]).strip() != new:
@@ -156,6 +222,8 @@ class Checklist(ExcelLog):
                 changed += 1
         if added or changed:
             await self._put(TAB, vals)
+            if added:
+                await self._style(TAB, vals)
         return added, changed
 
 
@@ -165,16 +233,16 @@ async def run(agent: Any, graph: Any, url: str, note: str) -> str:
     await book.open_book()
     vals, fresh = await book.load()
     if re.match(r"(?i)^(?:please\s+)?(?:create|set\s*up|setup|make|write|build|add)\s+(?:the\s+|a\s+|my\s+)?(?:product\s+)?(?:launch\s+)?checklist\W*$", note.strip()):
-        done = "I wrote the 'Launch Checklist' tab (" + str(len(ITEMS)) + " items in 8 sections) and the 'Launch Stages' tab (10 stages) into your Discussion Tracker Excel." if fresh else "The 'Launch Checklist' and 'Launch Stages' tabs are already in your Excel."
+        done = "I wrote the 'Launch Checklist' tab (" + str(len(ITEMS)) + " items under 8 headings) and the 'Launch Stages' tab (10 stages) into your Discussion Tracker Excel." if fresh else "The 'Launch Checklist' and 'Launch Stages' tabs are already in your Excel."
         return done + " Add a product with: new product <name>. Then fill it by typing, for example: <name> checklist: logo designed, brand colors selected."
     header = [str(h) for h in vals[0]]
     items = "\n".join(f"{n}: {s} / {i}" for n, (s, i) in enumerate(ITEMS, start=1))
-    answer = await agent.claude.run_custom(PROMPT.format(items=items, products=", ".join(header[2:]) or "(none yet)", note=note[:3000]), agent._options(SYSTEM), timeout=120)
+    answer = await agent.claude.run_custom(PROMPT.format(items=items, products=", ".join(header[1:]) or "(none yet)", note=note[:3000]), agent._options(SYSTEM), timeout=120)
     plan = parse(answer)
     add = [str(x) for x in plan.get("add_products") or [] if str(x).strip()][:10]
     ups = [u for u in plan.get("updates") or [] if isinstance(u, dict)][:200]
     added, changed = await book.apply(vals, add, ups)
     prog = progress(vals)
     lines = [f"- {p}: {d} of {t} items done" for p, (d, t) in prog.items()]
-    head = ("I created the 'Launch Checklist' and 'Launch Stages' tabs. " if fresh else "") + (f"Added product column(s): {', '.join(added)}. " if added else "") + f"{changed} cell(s) updated."
+    head = ("I laid out the 'Launch Checklist' (each heading with its items under it). " if fresh else "") + (f"Added product column(s): {', '.join(added)}. " if added else "") + f"{changed} cell(s) updated."
     return head + (chr(10) + chr(10) + "Progress:" + chr(10) + chr(10).join(lines) if lines else "") + chr(10) + chr(10) + "It is in the 'Launch Checklist' tab of your Discussion Tracker Excel."

@@ -22,17 +22,21 @@ class FakeBook(lc.Checklist):
             name = path.split("worksheets('")[1].split("')")[0].replace("%20", " ")
             self.tabs[name] = body["values"]
             return {}
+        if path.endswith("/clear"):
+            return {}
         if "usedRange" in path:
             name = path.split("worksheets('")[1].split("')")[0].replace("%20", " ")
             return {"values": self.tabs[name]}
         return {}
 
 
-def test_first_use_creates_both_tabs_with_every_item():
+def test_first_use_lays_out_each_heading_with_its_items_underneath():
     book = FakeBook()
     vals, fresh = asyncio.run(book.load())
-    assert fresh and len(vals) == len(lc.ITEMS) + 1 and vals[1] == ["Product Foundation", "Product name finalized"]
-    assert len(book.tabs[lc.STAGES_TAB]) == 11
+    assert fresh and vals[0] == ["Checklist"] and vals[1][0] == "1. Product Foundation" and vals[2][0] == "Product name finalized"
+    assert len(vals) == 1 + len(lc.ITEMS) + len(lc.SECTIONS)
+    heads = [r[0] for r in vals if r[0][:2] in {f"{k}." for k in range(1, 9)}]
+    assert len(heads) == 8 and len(book.tabs[lc.STAGES_TAB]) == 11
 
 
 def test_a_new_product_gets_its_own_column_and_ticks_are_counted():
@@ -40,11 +44,23 @@ def test_a_new_product_gets_its_own_column_and_ticks_are_counted():
     vals, _ = asyncio.run(book.load())
     added, changed = asyncio.run(book.apply(vals, ["DoseCircle"], [{"product": "dosecircle", "item": 9, "status": "Done"}, {"product": "DoseCircle", "item": 1, "status": "done"}, {"product": "Nope", "item": 2, "status": "Done"}]))
     assert added == ["DoseCircle"] and changed == 2
-    assert book.tabs[lc.TAB][0][2] == "DoseCircle" and book.tabs[lc.TAB][9][2] == "Done"
-    done, total = lc.progress(book.tabs[lc.TAB])["DoseCircle"]
+    sheet = book.tabs[lc.TAB]
+    assert sheet[0][1] == "DoseCircle"
+    row = {r[0]: r for r in sheet}
+    assert row["Logo designed"][1] == "Done" and row["Product name finalized"][1] == "Done" and row["1. Product Foundation"][1] == ""
+    done, total = lc.progress(sheet)["DoseCircle"]
     assert done == 2 and total == len(lc.ITEMS)
     added, changed = asyncio.run(book.apply(vals, ["ParentCare"], []))  # a second product is a second column
-    assert added == ["ParentCare"] and book.tabs[lc.TAB][0][3] == "ParentCare"
+    assert added == ["ParentCare"] and book.tabs[lc.TAB][0][2] == "ParentCare"
+
+
+def test_the_first_flat_layout_is_converted_and_the_ticks_are_kept():
+    book = FakeBook()
+    book.tabs[lc.TAB] = [["Section", "Item", "DoseCircle"], ["Product Foundation", "Product name finalized", "Done"], ["Branding & Identity", "Logo designed", ""]]
+    book.tabs[lc.STAGES_TAB] = lc.STAGES
+    vals, laid = asyncio.run(book.load())
+    assert laid and vals[0] == ["Checklist", "DoseCircle"] and vals[1][0] == "1. Product Foundation"
+    assert {r[0]: r for r in vals}["Product name finalized"][1] == "Done"
 
 
 def test_claude_answer_is_parsed_even_with_extra_text():
@@ -59,4 +75,4 @@ def test_create_checklist_writes_the_tabs_without_asking_claude(monkeypatch):
     book.open_book = noop  # type: ignore[method-assign]
     agent = SimpleNamespace(claude=None)
     out = asyncio.run(lc.run(agent, SimpleNamespace(_http=None, excel_token=None), "u", "create checklist"))
-    assert "wrote" in out and len(book.tabs[lc.TAB]) == len(lc.ITEMS) + 1
+    assert "wrote" in out and len(book.tabs[lc.TAB]) == len(lc.ITEMS) + len(lc.SECTIONS) + 1
