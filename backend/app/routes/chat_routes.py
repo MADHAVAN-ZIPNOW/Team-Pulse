@@ -247,6 +247,10 @@ async def ask(
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[Session, Depends(get_current_session)],
 ) -> AskResponse:
+    if not body.uploads and body.source != "azure":
+        from ..services.launch_checklist import looks_like_checklist
+        if looks_like_checklist(body.question):  # "Talkwise product name is Talkwise": a checklist value, with or without the word "checklist"
+            return AskResponse(answer=await checklist_chat(request, session, body.question.strip()))
     if body.source in ("checklist", "tracker") and not body.uploads:  # understood as a statement to record, not a question
         fn = checklist_chat if body.source == "checklist" else write_tracker
         return AskResponse(answer=await fn(request, session, body.question.strip()))

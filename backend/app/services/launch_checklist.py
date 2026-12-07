@@ -108,6 +108,17 @@ def progress(values: list[list[Any]]) -> dict[str, tuple[int, int]]:
     return out
 
 
+_KEYWORDS = re.compile(r"(?i)\b(product name|tagline|problem statement|target audience|product category|usp|unique selling|competitor|pricing|price|logo|brand colou?rs?|typography|fonts?|brand guidelines|app icon|mockups?|domain|product description|key features|benefits|screenshots?|demo video|explainer|pitch deck|faq|testimonials?|core features|cross-browser|bug testing|performance testing|security testing|accessibility|landing page|ssl|hosting|database|payment gateway|analytics|error monitoring|privacy policy|terms and conditions|refund policy|cookie policy|trademark|data protection|launch strategy|social media|launch announcement|email campaign|beta users|influencer|launch offer|production url)\b")
+_ASKING = re.compile(r"(?i)^\s*(what|which|who|how|why|when|where|is|are|do|does|can|could|show|list|tell|give|find|search|explain)\b")
+_STATES = re.compile(r"(?i)(\bis\b|\bare\b|\bwas\b|:|=|\bdone\b|\bready\b|\bfinali[sz]ed\b|\bcompleted?\b|\bset to\b|\bbought\b|\bcreated\b|\bnot needed\b)")
+
+
+def looks_like_checklist(text: str) -> bool:
+    """A statement that gives a value for a checklist item ("Talkwise product name is Talkwise"): it never needs the word 'checklist'."""
+    t = text.strip()
+    return bool(t) and not t.endswith("?") and not _ASKING.match(t) and bool(_KEYWORDS.search(t)) and bool(_STATES.search(t))
+
+
 def parse(answer: str) -> dict[str, Any]:
     m = re.search(r"\{.*\}", answer, re.S)
     try:
@@ -246,8 +257,10 @@ async def run(agent: Any, graph: Any, url: str, note: str) -> str:
     book = Checklist(graph._http, graph.excel_token, url)
     await book.open_book()
     vals, fresh = await book.load()
-    if re.match(r"(?i)^(?:please\s+)?(?:create|set\s*up|setup|make|write|build|add)\s+(?:the\s+|a\s+|my\s+)?(?:product\s+)?(?:launch\s+)?checklist\W*$", note.strip()):
-        done = "I wrote the 'Launch Checklist' tab (" + str(len(ITEMS)) + " items under 8 headings) and the 'Launch Stages' tab (10 stages) into your Discussion Tracker Excel." if fresh else "The 'Launch Checklist' and 'Launch Stages' tabs are already in your Excel."
+    if re.match(r"(?i)^(?:please\s+)?(?:create|set\s*up|setup|make|write|build|add|fix|repair|refresh|format)\s+(?:the\s+|a\s+|my\s+)?(?:product\s+)?(?:launch\s+)?checklist\W*$", note.strip()):
+        if not fresh:
+            await book._tidy(TAB, vals, full=True)  # a command always repairs the look of the tab (widths, heading bands, alignment, row heights)
+        done = "I wrote the 'Launch Checklist' tab (" + str(len(ITEMS)) + " items under 8 headings) and the 'Launch Stages' tab (10 stages) into your Discussion Tracker Excel." if fresh else "The 'Launch Checklist' tab is already there. I re-applied its look: widths, heading bands, alignment and row heights."
         return done + " Add a product with: new product <name>. Then fill it by typing, for example: <name> checklist: logo designed, brand colors selected."
     header = [str(h) for h in vals[0]]
     items = "\n".join(f"{n}: {s} / {i}" for n, (s, i) in enumerate(ITEMS, start=1))
@@ -258,5 +271,8 @@ async def run(agent: Any, graph: Any, url: str, note: str) -> str:
     added, changed = await book.apply(vals, add, ups)
     prog = progress(vals)
     lines = [f"- {p}: {d} of {t} items filled" for p, (d, t) in prog.items()]
+    if not added and not changed:
+        return ("I could not match that to a checklist row, so nothing was written. Say it with the product name, for example: "
+                "Talkwise product name is Talkwise, or: Talkwise logo is ready." + (" Products in the sheet: " + ", ".join(header[1:]) + "." if len(header) > 1 else ""))
     head = ("I laid out the 'Launch Checklist' (each heading with its items under it). " if fresh else "") + (f"Added product column(s): {', '.join(added)}. " if added else "") + f"{changed} cell(s) updated."
     return head + (chr(10) + chr(10) + "Progress:" + chr(10) + chr(10).join(lines) if lines else "") + chr(10) + chr(10) + "It is in the 'Launch Checklist' tab of your Discussion Tracker Excel."

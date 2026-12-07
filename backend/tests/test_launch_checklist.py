@@ -91,3 +91,25 @@ def test_formatting_goes_out_as_a_few_batched_requests_not_one_call_per_cell():
     assert len(calls) < 25  # was about 100 single calls
     ids = [r["id"] for r in batches[0][2]["requests"]]
     assert batches[0][2]["requests"][1]["dependsOn"] == [ids[0]]  # one after another, so Excel never sees two edits at once
+
+
+def test_create_checklist_on_an_existing_tab_repairs_its_look(monkeypatch):
+    calls = []
+    class Rec(FakeBook):
+        async def _call(self, method, path, what, body=None):
+            calls.append(path)
+            return await super()._call(method, path, what, body)
+    book = Rec()
+    asyncio.run(book.load())
+    monkeypatch.setattr(lc, "Checklist", lambda *a, **k: book)
+    async def noop(): return None
+    book.open_book = noop  # type: ignore[method-assign]
+    calls.clear()
+    out = asyncio.run(lc.run(SimpleNamespace(claude=None), SimpleNamespace(_http=None, excel_token=None), "u", "fix checklist"))
+    assert "re-applied" in out and "/$batch" in calls
+
+
+def test_a_value_for_a_checklist_item_is_recognised_without_the_word_checklist():
+    yes = ["Talkwise product name is Talkwise", "talkwise: tagline is Speak smart", "Talkwise logo is ready", "for Talkwise the domain is talkwise.in", "ParentCare target audience: parents of adults"]
+    no = ["What is the product name?", "which ideas are similar to DoseCircle", "hello", "Show me the logo", "status of DoseCircle?", "review the pull request"]
+    assert all(lc.looks_like_checklist(t) for t in yes) and not any(lc.looks_like_checklist(t) for t in no)
