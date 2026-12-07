@@ -76,3 +76,18 @@ def test_create_checklist_writes_the_tabs_without_asking_claude(monkeypatch):
     agent = SimpleNamespace(claude=None)
     out = asyncio.run(lc.run(agent, SimpleNamespace(_http=None, excel_token=None), "u", "create checklist"))
     assert "wrote" in out and len(book.tabs[lc.TAB]) == len(lc.ITEMS) + len(lc.SECTIONS) + 1
+
+
+def test_formatting_goes_out_as_a_few_batched_requests_not_one_call_per_cell():
+    calls = []
+    class Rec(FakeBook):
+        async def _call(self, method, path, what, body=None):
+            calls.append((method, path, body))
+            return await super()._call(method, path, what, body)
+    book = Rec()
+    asyncio.run(book.load())
+    batches = [c for c in calls if c[1] == "/$batch"]
+    assert batches and all(len(b[2]["requests"]) <= 20 for b in batches)
+    assert len(calls) < 25  # was about 100 single calls
+    ids = [r["id"] for r in batches[0][2]["requests"]]
+    assert batches[0][2]["requests"][1]["dependsOn"] == [ids[0]]  # one after another, so Excel never sees two edits at once
