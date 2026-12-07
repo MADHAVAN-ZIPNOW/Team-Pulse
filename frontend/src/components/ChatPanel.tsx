@@ -33,9 +33,9 @@ const MAX_LEN = 2000;
 
 interface Msg { role: "user" | "assistant"; text: string; note?: string; asked?: string; source?: string | null }
 
-interface Session { id: string; title: string; pinned: boolean; renamed: boolean; updated: number; messages: Msg[]; source?: string | null; preview?: string }
+export interface Session { id: string; title: string; pinned: boolean; renamed: boolean; updated: number; messages: Msg[]; source?: string | null; preview?: string }
 const MAX_SESSIONS = 60;
-const SRC_ICON: Record<string, string> = { sheet: "📊", azure: "🔧", teampulse: "👥", general: "💬" };
+export const SRC_ICON: Record<string, string> = { sheet: "📊", azure: "🔧", teampulse: "👥", general: "💬" };
 /** A readable session name: the corrected question when Claude fixed it, else what was typed; first letter up, no trailing mark. */
 function sessionTitle(m: Msg | undefined) {
   const raw = (m?.asked ?? m?.text ?? "New chat").split(String.fromCharCode(10)).filter((l) => !l.startsWith("📎")).join(" ").replace(/\s+/g, " ").trim().replace(/[?.!]+$/, "");
@@ -46,16 +46,17 @@ function sessionPreview(list: Msg[]) {
   const last = [...list].reverse().find((x) => x.role === "assistant");
   return last ? last.text.replace(/[#*_>`|-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) : "";
 }
-function dayGroup(t: number) {
+export function dayGroup(t: number) {
   const d = new Date(t), now = new Date(), start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((start(now) - start(d)) / 86400000);
   return diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : diff < 7 ? "Last 7 days" : "Earlier";
 }
+export const OPEN_SESSION_KEY = "pra_open_session";
 const sessKey = (u: string) => `pra_sessions_v1:${u || "me"}`;
-function loadSessions(u: string): Session[] {
+export function loadSessions(u: string): Session[] {
   try { const v = JSON.parse(localStorage.getItem(sessKey(u)) ?? "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
 }
-function saveSessions(u: string, list: Session[]) {
+export function saveSessions(u: string, list: Session[]) {
   const keep = [...list.filter((x) => x.pinned), ...list.filter((x) => !x.pinned)].slice(0, MAX_SESSIONS);
   try { localStorage.setItem(sessKey(u), JSON.stringify(keep.map((x) => ({ ...x, messages: x.messages.slice(-40).map((m) => ({ ...m, text: m.text.slice(0, 6000) })) })))); } catch { /* storage may be full or blocked */ }
 }
@@ -206,8 +207,12 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     try { return localStorage.getItem("pra_voice_lang") === "ta-IN" ? "ta-IN" : "en-IN"; } catch { return "en-IN"; }
   });
   const [lastQuestion, setLastQuestion] = useState<string | null>(null);
+  // a chat picked on the "All sessions" page opens straight away
+  const picked = useRef<Session | null>((() => {
+    try { const id = localStorage.getItem(OPEN_SESSION_KEY); localStorage.removeItem(OPEN_SESSION_KEY); return id ? loadSessions(userName).find((x) => x.id === id) ?? null : null; } catch { return null; }
+  })());
   const [sessions, setSessions] = useState<Session[]>(() => loadSessions(userName));
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(picked.current?.id ?? null);
   const [showHistory, setShowHistory] = useState(false);
   const [histFilter, setHistFilter] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; text: string } | null>(null);
@@ -218,6 +223,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
 
   // A new PR starts a fresh conversation.
   useEffect(() => {
+    if (picked.current) { const x = picked.current; picked.current = null; setMessages(x.messages); setActiveId(x.id); return; }
     setMessages([]);
     setActiveId(null);
     setError(null);
@@ -433,7 +439,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
                         <button onClick={() => openSession(x)} className="flex w-full items-start gap-2 text-left" title={x.title}>
                           <span className="mt-0.5 text-sm" aria-hidden>{x.pinned ? "📌" : SRC_ICON[x.source ?? "general"] ?? "💬"}</span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[13px] font-semibold text-slate-100">{x.title}</span>
+                            <span className="line-clamp-2 block break-words text-[13px] font-semibold leading-snug text-slate-100">{x.title}</span>
                             {x.preview && <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug text-slate-500">{x.preview}</span>}
                           </span>
                         </button>

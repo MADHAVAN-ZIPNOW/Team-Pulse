@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude" | "vscode" | "teamreview" | "gitshield";
+export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude" | "vscode" | "teamreview" | "gitshield" | "sessions";
 
 const ICON_PROPS = { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
 
@@ -87,6 +87,15 @@ export function SideNav({ page, onSelect, isAdmin = false }: { page: PageId; onS
           );
         })}
       </ul>
+      <button
+        onClick={() => onSelect("sessions")}
+        title="Every saved chat: search, pin, rename, delete"
+        aria-current={page === "sessions" ? "page" : undefined}
+        className={`relative mt-auto flex h-11 w-full items-center gap-3 border-t border-slate-800 pl-3.5 pr-3 text-left text-sm ${page === "sessions" ? "bg-sky-950 font-semibold text-sky-600" : "text-slate-300 hover:bg-slate-950"}`}
+      >
+        <span className="shrink-0"><svg {...ICON_PROPS}><path d="M12 8v4l3 2" /><path d="M3.1 12a9 9 0 1 0 2.6-6.4L3 8.5" /><path d="M3 4v4.5h4.5" /></svg></span>
+        {open && <span className="truncate">All sessions</span>}
+      </button>
     </nav>
   );
 }

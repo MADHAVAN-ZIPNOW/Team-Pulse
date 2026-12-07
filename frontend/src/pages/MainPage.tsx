@@ -13,12 +13,14 @@ import { ClaudeDashboardPage } from "./ClaudeDashboardPage";
 import { VscodeUsagePage } from "./VscodeUsagePage";
 import { TeamReviewPage } from "./TeamReviewPage";
 import { GitShieldPage } from "./GitShieldPage";
+import { SessionsPage } from "./SessionsPage";
+import { OPEN_SESSION_KEY } from "../components/ChatPanel";
 
 export function MainPage({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [page, setPage] = useState<PageId>(() => (window.location.hash === "#/trends" ? "trends" : window.location.hash === "#/meetings" ? "meetings" : window.location.hash === "#/radar" ? "radar" : window.location.hash === "#/automation" ? "automation" : window.location.hash === "#/micro" ? "micro" : window.location.hash === "#/claude" ? "claude" : window.location.hash === "#/vscode" ? "vscode" : window.location.hash === "#/teamreview" ? "teamreview" : window.location.hash === "#/gitshield" ? "gitshield" : "assistant"));
+  const [page, setPage] = useState<PageId>(() => (window.location.hash === "#/trends" ? "trends" : window.location.hash === "#/meetings" ? "meetings" : window.location.hash === "#/radar" ? "radar" : window.location.hash === "#/automation" ? "automation" : window.location.hash === "#/micro" ? "micro" : window.location.hash === "#/claude" ? "claude" : window.location.hash === "#/vscode" ? "vscode" : window.location.hash === "#/teamreview" ? "teamreview" : window.location.hash === "#/gitshield" ? "gitshield" : window.location.hash === "#/sessions" ? "sessions" : "assistant"));
   const selectPage = (p: PageId) => {
     setPage(p);
-    window.history.replaceState(null, "", p === "trends" ? "#/trends" : p === "meetings" ? "#/meetings" : p === "radar" ? "#/radar" : p === "automation" ? "#/automation" : p === "micro" ? "#/micro" : p === "claude" ? "#/claude" : p === "vscode" ? "#/vscode" : p === "teamreview" ? "#/teamreview" : p === "gitshield" ? "#/gitshield" : "#/");
+    window.history.replaceState(null, "", p === "trends" ? "#/trends" : p === "meetings" ? "#/meetings" : p === "radar" ? "#/radar" : p === "automation" ? "#/automation" : p === "micro" ? "#/micro" : p === "claude" ? "#/claude" : p === "vscode" ? "#/vscode" : p === "teamreview" ? "#/teamreview" : p === "gitshield" ? "#/gitshield" : p === "sessions" ? "#/sessions" : "#/");
   };
   // The Claude Monitor dashboard is for admins only (ADMIN_EMAILS on the server).
   const claudeStatus = useAsync(() => api.claudeStatus(), []);
@@ -62,6 +64,8 @@ export function MainPage({ user, onLogout }: { user: User; onLogout: () => void 
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><VscodeUsagePage /></main>
         ) : page === "claude" ? (!isAdmin ? <main className="flex-1" /> :
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><ClaudeDashboardPage /></main>
+        ) : page === "sessions" ? (
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><SessionsPage userName={user.name} onOpen={(id) => { try { localStorage.setItem(OPEN_SESSION_KEY, id); } catch { /* storage may be blocked */ } selectPage("assistant"); }} /></main>
         ) : page === "automation" ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-hidden"><AutomationPage /></main>
         ) : page === "micro" ? (
