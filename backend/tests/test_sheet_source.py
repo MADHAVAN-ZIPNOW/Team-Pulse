@@ -55,3 +55,10 @@ def test_add_and_remove(tmp_path):
         assert False
     except ValueError:
         pass
+
+
+def test_an_unwritable_folder_never_stops_startup(tmp_path):
+    blocker = tmp_path / "file-not-folder"
+    blocker.write_text("x")
+    s = SheetSource(httpx.AsyncClient(), str(blocker / "sheets.json"), [("Team sheet", URL)])   # the folder cannot be created
+    assert len(s.items) == 1

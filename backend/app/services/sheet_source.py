@@ -43,8 +43,11 @@ class SheetSource:
         self._save()
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"sheets": self.items}, indent=1), encoding="utf-8")
+        try:  # a folder that cannot be written (some hosts) must never stop the app from starting
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps({"sheets": self.items}, indent=1), encoding="utf-8")
+        except OSError:
+            pass
 
     def add(self, url: str, name: str = "") -> dict[str, Any]:
         sid = sheet_id(url)
