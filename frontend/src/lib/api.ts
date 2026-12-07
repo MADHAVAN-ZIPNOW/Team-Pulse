@@ -32,8 +32,9 @@ export interface CommentThread {
   id: number; status?: string | null; filePath?: string | null; line?: number | null;
   comments: { id: number; author: string; content: string; publishedDate?: string | null }[];
 }
+export interface ChecklistProposal { add: string[]; updates: { product: string; item: number; row: string; value: string }[]; ask?: string }
 export interface AskResponse {
-  answer: string; pullRequestId?: number | null; filesAnalyzed: number; filesTotal: number; contextTruncated: boolean;
+  answer: string; pullRequestId?: number | null; filesAnalyzed: number; filesTotal: number; contextTruncated: boolean; proposal?: ChecklistProposal | null;
 }
 export interface ClaudeStatus { required: boolean; hasToken: boolean; source: string; pool: string[]; activeAccount?: string | null; isAdmin?: boolean }
 export interface ClaudeAccountUsage { name: string; active: boolean; requests: number; errors: number; rateLimited: number; inputTokens: number; outputTokens: number; costUsd: number; lastUsed: number | null; requestsLastHour: number; limits?: { fiveHour: ClaudeWindow | null; sevenDay: ClaudeWindow | null } | null }
@@ -416,6 +417,8 @@ export const api = {
   clarify: (question: string, project?: string | null, repository?: string | null, history: { role: string; text: string }[] = []) =>
     request<{ status: "clear" | "doubt"; question: string; source: "sheet" | "azure" | "teampulse" | "checklist" | "tracker" | "general" | null; options: string[] }>("/api/ask/clarify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, project: project ?? undefined, repository: repository ?? undefined, history }) }),
   askProgress: (id: string) => request<AskProgress>(`/api/ask/progress/${id}`),
+  checklistApply: (p: ChecklistProposal) =>
+    request<AskResponse>("/api/ask/checklist/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ add: p.add, updates: p.updates.map((u) => ({ product: u.product, item: u.item, value: u.value })) }) }),
   ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = [], uploads: string[] = [], source?: string | null) =>
     request<AskResponse>("/api/ask", {
       method: "POST",

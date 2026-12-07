@@ -7,7 +7,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -23,7 +23,7 @@ from ..claude.progress import ProgressStore
 from ..services.uploads import describe as describe_uploads, resolve as resolve_uploads
 from ..claude.claude_code_service import ClaudeCodeError, ClaudeCodeService
 from ..config import Settings, get_settings
-from ..schemas.ask import AskRequest, AskResponse
+from ..schemas.ask import AskRequest, AskResponse, ChecklistApply
 from ..services.pr_context import build_pr_context
 from ..services.pull_requests import get_pr_changes, latest_iteration
 from ..services.rate_limit import RateLimiter, rate_limit_dependency
@@ -124,18 +124,48 @@ async def _quick_answer(service: ClaudeCodeService, settings: Settings, body: As
     return (await service.run_custom(prompt, options, timeout=120)).strip() or "I could not find an answer in the data."
 
 
-async def checklist_chat(request: Request, session: Session, note: str) -> str:
-    """Claude fills the product launch checklist (one column per product) in the Discussion Tracker workbook."""
+def _resp(x: Any) -> AskResponse:
+    return x if isinstance(x, AskResponse) else AskResponse(answer=str(x))
+
+
+async def checklist_chat(request: Request, session: Session, note: str, history: list | None = None) -> AskResponse:
+    """Claude shows what it understood for the product launch checklist (one column per product); it is written only after the person confirms."""
     auto = getattr(request.app.state, "auto", None)
     agent = getattr(request.app.state, "meetings", None)
     url = (auto.excel(_owner_key(session)) or os.getenv("DISCUSSION_TRACKER_URL", "").strip()) if auto is not None else ""
     if auto is None or agent is None or not url:
-        return "The Excel is not connected yet. Send: connect tracker <your SharePoint link>"
+        return AskResponse(answer="The Excel is not connected yet. Send: connect tracker <your SharePoint link>")
     try:
         from ..services import launch_checklist
-        return await launch_checklist.run(agent, auto._graph(session), url, note)
+        mine = auto.prefs(_owner_key(session))
+        products = list(mine.get("checklist_products") or [])  # product -> column (B, C, ...); the top row of the sheet stays blank
+        text, proposal = await launch_checklist.handle(agent, auto._graph(session), url, note, history, products)
+        if products != list(mine.get("checklist_products") or []):
+            mine["checklist_products"] = products
+            auto._save(_owner_key(session))
+        return AskResponse(answer=text, proposal=proposal)
     except Exception as exc:  # noqa: BLE001
-        return "I could not update the launch checklist: " + (getattr(exc, "message", None) or str(exc))[:300]
+        return AskResponse(answer="I could not update the launch checklist: " + (getattr(exc, "message", None) or str(exc))[:300])
+
+
+@router.post("/ask/checklist/apply", response_model=AskResponse, response_model_by_alias=True,
+             dependencies=[Depends(get_current_session), Depends(require_same_origin), Depends(rate_limit_dependency(_ask_limiter, "ask"))])
+async def checklist_apply(body: ChecklistApply, request: Request, session: Annotated[Session, Depends(get_current_session)]) -> AskResponse:
+    """The person pressed 'Write it': write exactly what was shown to them."""
+    auto = getattr(request.app.state, "auto", None)
+    url = (auto.excel(_owner_key(session)) or os.getenv("DISCUSSION_TRACKER_URL", "").strip()) if auto is not None else ""
+    if auto is None or not url:
+        raise HTTPException(status_code=400, detail="The Excel is not connected yet.")
+    try:
+        from ..services import launch_checklist
+        mine = auto.prefs(_owner_key(session))
+        products = list(mine.get("checklist_products") or [])
+        answer = await launch_checklist.commit(auto._graph(session), url, body.add, [u.model_dump() for u in body.updates], products)
+        mine["checklist_products"] = products
+        auto._save(_owner_key(session))
+        return AskResponse(answer=answer)
+    except Exception as exc:  # noqa: BLE001
+        return AskResponse(answer="I could not write to the launch checklist: " + (getattr(exc, "message", None) or str(exc))[:300])
 
 
 async def write_tracker(request: Request, session: Session, note: str) -> str:
@@ -204,7 +234,7 @@ async def clarify(
             + chr(10) + chr(10).join(turns) + chr(10)) if turns else ""
     prompt = (f"A teammate typed this into the Team Pulse chat: \"{typed.replace(chr(34), chr(39))}\". It may be misspelled, broken, missing words, or mixed English and Tamil. " + talk +
               "Where answers can come from:\n- " + "\n- ".join(topics) + f"\nCurrent selection: {where}.\n"
-              "Do three things. (1) Rewrite it as ONE clear, complete question in the same language, fixing spelling and names (e.g. Monica -> Monika) using the names above. "
+              "Do three things. (1) Rewrite it as ONE clear, complete sentence in the same language, fixing spelling and names (e.g. Monica -> Monika) using the names above. If the text is a STATEMENT (a fact, progress, a decision or a value, such as 'Talkwise product name is Talkwise'), keep it a statement: never turn it into a question. "
               '(2) Choose "source": the ONE place the answer must come from; "general" if none of the others clearly applies (choose "checklist" or "tracker" only for a clear statement of progress or a decision, never for a question; when unsure whether to record something, use "general"). '
               '(3) Set "status" to "clear" when the text is understandable on its own: greetings, thanks, small talk, general knowledge or how-to questions, and anything you are at least 70% sure about. Be reluctant to say "doubt": use it ONLY when the text is genuinely ambiguous between different places or meanings (e.g. one or two bare words, or a pronoun with nothing to refer to). Otherwise "doubt" and give exactly three different, complete, specific questions in "options", most likely first. '
               'Answer with ONE JSON object: {"status":"clear|doubt","question":"...","source":"sheet|azure|teampulse|checklist|tracker|general","options":[]}. No explanations.')
@@ -248,12 +278,12 @@ async def ask(
     session: Annotated[Session, Depends(get_current_session)],
 ) -> AskResponse:
     if not body.uploads and body.source != "azure":
-        from ..services.launch_checklist import looks_like_checklist
-        if looks_like_checklist(body.question):  # "Talkwise product name is Talkwise": a checklist value, with or without the word "checklist"
-            return AskResponse(answer=await checklist_chat(request, session, body.question.strip()))
+        from ..services.launch_checklist import continues_checklist, looks_like_checklist
+        if looks_like_checklist(body.question) or continues_checklist(body.history, body.question):  # a checklist value, or a change to what was just proposed or written
+            return _resp(await checklist_chat(request, session, body.question.strip(), body.history))
     if body.source in ("checklist", "tracker") and not body.uploads:  # understood as a statement to record, not a question
         fn = checklist_chat if body.source == "checklist" else write_tracker
-        return AskResponse(answer=await fn(request, session, body.question.strip()))
+        return _resp(await fn(request, session, body.question.strip()))
     small = SMALLTALK.match(body.question.strip())
     if small and not body.uploads:  # a greeting or thanks needs no Claude run: answer instantly
         word = small.group(1).lower()
@@ -278,7 +308,7 @@ async def ask(
     app_names = [n.lower() for n in (getattr(tr0, "apps", None) or {})]
     qs = body.question.strip()
     if re.search(r"(?i)\bchecklist\b", qs) or re.match(r"(?i)^(?:new|add)\s+product\b", qs) or (qs.split(":")[0].strip().lower() in app_names and ":" in qs):
-        return AskResponse(answer=await checklist_chat(request, session, qs))  # "DoseCircle checklist: logo designed", "new product ParentCare"
+        return _resp(await checklist_chat(request, session, qs, body.history))  # "DoseCircle checklist: logo designed", "new product ParentCare"
     mw = re.match(r"(?is)^(?:please\s+)?(?:add|write|log|note|record|put|update)\b(.{0,40}?)\b(?:to|in|into|on)\s+(?:the\s+)?(?:discussion\s+)?(?:tracker|discussion log)\b[\s:,-]*(.*)$", body.question.strip())
     if mw and mw.group(2).strip():  # "add to tracker: Monika will send the DoseCircle spec by Friday" -> Claude writes the rows into the Excel
         return AskResponse(answer=await write_tracker(request, session, (mw.group(1) + " " + mw.group(2)).strip()))

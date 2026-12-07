@@ -42,16 +42,17 @@ def test_first_use_lays_out_each_heading_with_its_items_underneath():
 def test_a_new_product_gets_its_own_column_and_ticks_are_counted():
     book = FakeBook()
     vals, _ = asyncio.run(book.load())
-    added, changed = asyncio.run(book.apply(vals, ["DoseCircle"], [{"product": "dosecircle", "item": 9, "status": "Done"}, {"product": "DoseCircle", "item": 1, "status": "done"}, {"product": "Nope", "item": 2, "status": "Done"}]))
+    prods: list[str] = []
+    added, changed = asyncio.run(book.apply(vals, ["DoseCircle"], [{"product": "dosecircle", "item": 9, "status": "Done"}, {"product": "DoseCircle", "item": 1, "status": "done"}, {"product": "Nope", "item": 2, "status": "Done"}], prods))
     assert added == ["DoseCircle"] and changed == 2
     sheet = book.tabs[lc.TAB]
-    assert sheet[0][1] == "DoseCircle"
+    assert sheet[0][1] == "" and prods == ["DoseCircle"]  # the top row is never written
     row = {r[0]: r for r in sheet}
     assert row["Logo designed"][1] == "Done" and row["Product name finalized"][1] == "Done" and row["1. Product Foundation"][1] == ""
-    done, total = lc.progress(sheet)["DoseCircle"]
+    done, total = lc.progress(sheet, prods)["DoseCircle"]
     assert done == 2 and total == len(lc.ITEMS)
-    added, changed = asyncio.run(book.apply(vals, ["ParentCare"], []))  # a second product is a second column
-    assert added == ["ParentCare"] and book.tabs[lc.TAB][0][2] == "ParentCare"
+    added, changed = asyncio.run(book.apply(vals, ["ParentCare"], [], prods))  # a second product is the next column
+    assert added == ["ParentCare"] and prods == ["DoseCircle", "ParentCare"] and book.tabs[lc.TAB][0][2] == ""
 
 
 def test_the_first_flat_layout_is_converted_and_the_ticks_are_kept():
@@ -113,3 +114,54 @@ def test_a_value_for_a_checklist_item_is_recognised_without_the_word_checklist()
     yes = ["Talkwise product name is Talkwise", "talkwise: tagline is Speak smart", "Talkwise logo is ready", "for Talkwise the domain is talkwise.in", "ParentCare target audience: parents of adults"]
     no = ["What is the product name?", "which ideas are similar to DoseCircle", "hello", "Show me the logo", "status of DoseCircle?", "review the pull request"]
     assert all(lc.looks_like_checklist(t) for t in yes) and not any(lc.looks_like_checklist(t) for t in no)
+
+
+class _Agent:
+    def __init__(self, answer):
+        self.claude = SimpleNamespace(run_custom=self._run)
+        self.answer, self.prompts = answer, []
+
+    async def _run(self, prompt, options, timeout=0):
+        self.prompts.append(prompt)
+        return self.answer
+
+    def _options(self, system):
+        return None
+
+
+def _book(monkeypatch):
+    book = FakeBook()
+    monkeypatch.setattr(lc, "Checklist", lambda *a, **k: book)
+    async def noop(): return None
+    book.open_book = noop  # type: ignore[method-assign]
+    return book
+
+
+def test_a_value_is_written_at_once_and_shown_with_its_row(monkeypatch):
+    book = _book(monkeypatch)
+    agent = _Agent('{"add_products":["Talkwise"],"updates":[{"product":"Talkwise","item":1,"value":"Talkwise"}],"ask":""}')
+    graph = SimpleNamespace(_http=None, excel_token=None)
+    text, proposal = asyncio.run(lc.handle(agent, graph, "u", "Talkwise product name is Talkwise"))
+    row = {r[0]: r for r in book.tabs[lc.TAB]}
+    assert proposal is None and "I wrote this" in text and "Product name finalized -> Talkwise" in text
+    assert row["Product name finalized"][1] == "Talkwise" and "change that to" in text
+
+
+def test_a_change_after_writing_replaces_the_value_and_sees_the_conversation(monkeypatch):
+    book = _book(monkeypatch)
+    graph = SimpleNamespace(_http=None, excel_token=None)
+    prods: list[str] = []  # the app remembers which column is which product, because the top row stays blank
+    asyncio.run(lc.commit(graph, "u", ["Talkwise"], [{"product": "Talkwise", "item": 2, "value": "Old line"}], prods))
+    agent = _Agent('{"add_products":[],"updates":[{"product":"Talkwise","item":2,"value":"Speak smart"}],"ask":""}')
+    history = [SimpleNamespace(role="assistant", text="Written. 1 cell(s) updated. It is in the 'Launch Checklist' tab")]
+    assert lc.continues_checklist(history, "change that to Speak smart") and not lc.continues_checklist(history, "which ideas are similar?")
+    text, proposal = asyncio.run(lc.handle(agent, graph, "u", "change that to Speak smart", history, prods))
+    assert "Written. 1 cell" in agent.prompts[0] and "Speak smart" in text
+    assert {r[0]: r for r in book.tabs[lc.TAB]}["Product tagline / one-line description"][1] == "Speak smart"
+
+
+def test_when_claude_cannot_tell_the_product_it_asks_instead_of_guessing(monkeypatch):
+    _book(monkeypatch)
+    agent = _Agent('{"add_products":[],"updates":[],"ask":"Which product is this for: Talkwise or ParentCare?"}')
+    text, proposal = asyncio.run(lc.handle(agent, SimpleNamespace(_http=None, excel_token=None), "u", "logo is ready"))
+    assert proposal is None and "Which product" in text

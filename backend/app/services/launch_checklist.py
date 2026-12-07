@@ -51,18 +51,21 @@ PROMPT = """The checklist has these items (number: section / item):
 
 Products (columns) already in the sheet: {products}
 
-The person wrote:
+{talk}The person wrote:
 \"\"\"{note}\"\"\"
 
 The person gives VALUES for the checklist; each value is written into that product's cell for that item. Work out which items the note gives a value for. Answer ONE JSON object:
 {{"add_products": ["<new product name>", ...],
-  "updates": [{{"product": "<product name>", "item": <item number>, "value": "<what goes in the cell>"}}, ...]}}
+  "updates": [{{"product": "<product name>", "item": <item number>, "value": "<what goes in the cell>"}}, ...],
+  "ask": "<one short question to the person, or empty>"}}
 Rules:
 - "value" is the content the person gave, in their own words, short and clean (a name, a tagline, a sentence, a link, a date, a price). Example: "product name is Talkwise" -> item "Product name finalized", value "Talkwise". "tagline: Speak smart" -> "Product tagline / one-line description", value "Speak smart". Do not invent or embellish.
 - If the person only says an item is finished with no content ("logo is ready", "domain bought"), the value is "Done". "working on it" -> "In Progress". "not needed / skip" -> "N/A".
 - "add_products": any product the person names that is not a column in the sheet yet (for example "new product ParentCare", or "Talkwise: product name is Talkwise" when there is no Talkwise column yet). Never add a person, a tool or a company as a product. Keep the spelling they used; fix an obvious typo of an existing product instead of adding a duplicate.
 - Match items by meaning, not exact words. Several items can come from one sentence. If a whole section is marked done (for example "all branding done"), list every item of that section with "Done". Use only item numbers from the list. Never invent items.
-- If the note is about one product only, use that product for every update. If the product is unclear and there are several, return no updates.
+- If the note is about one product only, use that product for every update. If the product is unclear and there are several, return no updates and put a short question in "ask" (for example "Which product is this for: Talkwise or ParentCare?").
+- The note may be a CHANGE to what was just written or proposed ("change that to ...", "no, the tagline is ...", "make it ..."): use the conversation above to see which product and row, and give the new value as an update (it replaces the old one).
+- Put a question in "ask" ONLY when you truly cannot tell which product or which row a value belongs to. Otherwise leave "ask" empty. If the note ends with "Correction: ...", the person is fixing your earlier guess: follow the correction.
 """
 
 
@@ -94,15 +97,19 @@ def item_rows(vals: list[list[Any]]) -> dict[int, int]:
     return {n: where[it.lower()] for n, (_, it) in enumerate(ITEMS, start=1) if it.lower() in where}
 
 
-def progress(values: list[list[Any]]) -> dict[str, tuple[int, int]]:
-    """product -> (filled, total) over the checklist item rows (columns after the first)."""
-    if not values or len(values[0]) < 2:
-        return {}
+def products_by_column(header: list[Any], remembered: list[str]) -> list[str]:
+    """Product names by column (B, C, ...). Row 1 is left blank, so the names are remembered by the app; a name typed in row 1 wins."""
+    n = max(len(header) - 1, len(remembered))
+    return [(str(header[i + 1]).strip() if i + 1 < len(header) else "") or (remembered[i] if i < len(remembered) else "") for i in range(n)]
+
+
+def progress(values: list[list[Any]], products: list[str]) -> dict[str, tuple[int, int]]:
+    """product -> (filled, total) over the checklist item rows."""
     rows = list(item_rows(values).values())
     out = {}
-    for c in range(1, len(values[0])):
-        name = str(values[0][c]).strip()
+    for k, name in enumerate(products):
         if name:
+            c = k + 1
             col = [str(values[r][c]).strip().lower() if c < len(values[r]) else "" for r in rows]
             out[name] = (sum(1 for v in col if v and v not in ("n/a", "not started")), sum(1 for v in col if v != "n/a"))
     return out
@@ -216,17 +223,17 @@ class Checklist(ExcelLog):
             await self._call("PATCH", f"{self._sheet(STAGES_TAB)}/range(address='A:C')/format", "format", {"columnWidth": 200})
         return vals, laid
 
-    async def apply(self, vals: list[list[Any]], add: list[str], updates: list[dict[str, Any]]) -> tuple[list[str], int]:
-        """Adds product columns and sets cells; returns (products added, cells changed)."""
-        header = [str(h) for h in vals[0]]
+    async def apply(self, vals: list[list[Any]], add: list[str], updates: list[dict[str, Any]], products: list[str]) -> tuple[list[str], int]:
+        """Adds product columns (the top row stays blank) and sets cells inside the right rows; `products` is updated in place."""
+        products[:] = products_by_column(vals[0], products)
         added = []
         for p in add:
             p = p.strip()[:60]
-            if p and p.lower() not in (h.lower() for h in header):
-                header.append(p)
+            if p and p.lower() not in (x.lower() for x in products):
+                products.append(p)
                 added.append(p)
-        width = len(header)
-        vals[0] = header
+        width = 1 + len(products)
+        vals[0] = [str(h) for h in vals[0]] + [""] * (width - len(vals[0]))
         for r in vals[1:]:
             r += [""] * (width - len(r))
         where = item_rows(vals)
@@ -236,7 +243,7 @@ class Checklist(ExcelLog):
                 row = where.get(int(u.get("item")), -1)
             except (TypeError, ValueError):
                 continue
-            col = next((i for i, h in enumerate(header) if i >= 1 and h.lower() == str(u.get("product", "")).strip().lower()), -1)
+            col = next((i + 1 for i, h in enumerate(products) if h.lower() == str(u.get("product", "")).strip().lower()), -1)
             value = str(u.get("value", u.get("status", "")) or "").strip()[:400]
             if col < 0 or not value or row < 0:
                 continue
@@ -262,17 +269,75 @@ async def run(agent: Any, graph: Any, url: str, note: str) -> str:
             await book._tidy(TAB, vals, full=True)  # a command always repairs the look of the tab (widths, heading bands, alignment, row heights)
         done = "I wrote the 'Launch Checklist' tab (" + str(len(ITEMS)) + " items under 8 headings) and the 'Launch Stages' tab (10 stages) into your Discussion Tracker Excel." if fresh else "The 'Launch Checklist' tab is already there. I re-applied its look: widths, heading bands, alignment and row heights."
         return done + " Add a product with: new product <name>. Then fill it by typing, for example: <name> checklist: logo designed, brand colors selected."
+    return await _propose(agent, vals, fresh, note)
+
+
+async def _propose(agent: Any, vals: list[list[Any]], fresh: bool, note: str, talk: str = "", products: list[str] | None = None) -> tuple[str, dict[str, Any] | None]:
+    """What Claude understood, shown BEFORE anything is written: (text for the chat, proposal the page can confirm)."""
     header = [str(h) for h in vals[0]]
-    items = "\n".join(f"{n}: {s} / {i}" for n, (s, i) in enumerate(ITEMS, start=1))
-    answer = await agent.claude.run_custom(PROMPT.format(items=items, products=", ".join(header[1:]) or "(none yet)", note=note[:3000]), agent._options(SYSTEM), timeout=120)
+    products = products_by_column(vals[0], products or [])
+    items = chr(10).join(f"{n}: {s} / {i}" for n, (s, i) in enumerate(ITEMS, start=1))
+    answer = await agent.claude.run_custom(PROMPT.format(items=items, products=", ".join(p for p in products if p) or "(none yet)", note=note[:3000], talk=talk), agent._options(SYSTEM), timeout=120)
     plan = parse(answer)
-    add = [str(x) for x in plan.get("add_products") or [] if str(x).strip()][:10]
-    ups = [u for u in plan.get("updates") or [] if isinstance(u, dict)][:200]
-    added, changed = await book.apply(vals, add, ups)
-    prog = progress(vals)
+    known = {h.lower(): h for h in products if h}
+    add = []
+    for x in plan.get("add_products") or []:
+        x = str(x).strip()[:60]
+        if x and x.lower() not in known and x.lower() not in (a.lower() for a in add):
+            add.append(x)
+    names = {**known, **{a.lower(): a for a in add}}
+    ups = []
+    for u in plan.get("updates") or []:
+        try:
+            n, prod, val = int(u.get("item")), names.get(str(u.get("product", "")).strip().lower()), str(u.get("value", "") or "").strip()[:400]
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if prod and val and 1 <= n <= len(ITEMS):
+            ups.append({"product": prod, "item": n, "row": ITEMS[n - 1][1], "value": val})
+    ask = str(plan.get("ask") or "").strip()[:300]
+    if not add and not ups:
+        return (ask or "I could not tell which row that belongs to, so nothing was written. Say it with the product name, for example: Talkwise product name is Talkwise." + (" Products in the sheet: " + ", ".join(p for p in products if p) + "." if any(products) else "")), None
+    lines = [f"- Add a new product column: **{a}**" for a in add] + [f"- **{u['product']}** / {u['row']} -> {u['value']}" for u in ups]
+    text = "Here is what I understood. **Nothing is written yet.**" + chr(10) + chr(10) + chr(10).join(lines) + chr(10) + chr(10) + (ask + chr(10) + chr(10) if ask else "") + "Is this right? Press **Write it**, or press **Not right** and tell me what to change."
+    return text, {"add": add, "updates": ups, "ask": ask}
+
+
+CHECKLIST_THREAD = re.compile(r"(Here is what I understood|^Written\.|Launch Checklist)")
+
+
+def continues_checklist(history: list[Any], text: str) -> bool:
+    """The last thing Claude said was a checklist proposal or write, and the person now sends a statement (a change, a correction, more values): it belongs to the checklist."""
+    last = next((t for t in reversed(history or []) if getattr(t, "role", "") == "assistant"), None)
+    t = text.strip()
+    return bool(last and CHECKLIST_THREAD.search(str(getattr(last, "text", ""))) and t and not t.endswith("?") and not _ASKING.match(t))
+
+
+async def handle(agent: Any, graph: Any, url: str, note: str, history: list[Any] | None = None, products: list[str] | None = None) -> tuple[str, dict[str, Any] | None]:
+    """One chat message about the checklist: a command is done at once; a value is PROPOSED first and written only after the person confirms."""
+    book = Checklist(graph._http, graph.excel_token, url)
+    await book.open_book()
+    vals, fresh = await book.load()
+    if re.match(r"(?i)^(?:please\s+)?(?:create|set\s*up|setup|make|write|build|add|fix|repair|refresh|format)\s+(?:the\s+|a\s+|my\s+)?(?:product\s+)?(?:launch\s+)?checklist\W*$", note.strip()):
+        return await run(agent, graph, url, note), None
+    turns = [f"{'Person' if getattr(t, 'role', '') == 'user' else 'Claude'}: {str(getattr(t, 'text', ''))[:700]}".replace(chr(10), " ") for t in (history or [])[-4:]]
+    talk = ("The conversation so far:" + chr(10) + chr(10).join(turns) + chr(10) + chr(10)) if turns else ""
+    products = products if products is not None else []
+    text, proposal = await _propose(agent, vals, fresh, note, talk, products)
+    if proposal is None:  # nothing understood, or Claude asked a question: there is nothing to write
+        return text, None
+    lines = [f"- Added product column **{a}**" for a in proposal["add"]] + [f"- **{u['product']}** / {u['row']} -> {u['value']}" for u in proposal["updates"]]
+    done = await commit(graph, url, proposal["add"], proposal["updates"], products)
+    return "I wrote this:" + chr(10) + chr(10) + chr(10).join(lines) + chr(10) + chr(10) + done + chr(10) + chr(10) + "If any of it is wrong, tell me (for example: change that to ...) and I will rewrite it as you say.", None
+
+
+async def commit(graph: Any, url: str, add: list[str], updates: list[dict[str, Any]], products: list[str] | None = None) -> str:
+    """Write what the person confirmed."""
+    book = Checklist(graph._http, graph.excel_token, url)
+    await book.open_book()
+    vals, _fresh = await book.load()
+    products = products if products is not None else []
+    added, changed = await book.apply(vals, add, updates, products)
+    prog = progress(vals, products)
     lines = [f"- {p}: {d} of {t} items filled" for p, (d, t) in prog.items()]
-    if not added and not changed:
-        return ("I could not match that to a checklist row, so nothing was written. Say it with the product name, for example: "
-                "Talkwise product name is Talkwise, or: Talkwise logo is ready." + (" Products in the sheet: " + ", ".join(header[1:]) + "." if len(header) > 1 else ""))
-    head = ("I laid out the 'Launch Checklist' (each heading with its items under it). " if fresh else "") + (f"Added product column(s): {', '.join(added)}. " if added else "") + f"{changed} cell(s) updated."
+    head = ("Written. " + (f"Added product column(s): {', '.join(added)} (the top row stays blank). " if added else "") + f"{changed} cell(s) updated.") if (added or changed) else "Nothing needed changing: those cells already hold these values."
     return head + (chr(10) + chr(10) + "Progress:" + chr(10) + chr(10).join(lines) if lines else "") + chr(10) + chr(10) + "It is in the 'Launch Checklist' tab of your Discussion Tracker Excel."

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 from pydantic.alias_generators import to_camel
@@ -44,3 +44,18 @@ class AskResponse(CamelModel):
     files_analyzed: int = 0
     files_total: int = 0
     context_truncated: bool = False
+    proposal: dict | None = None  # what Claude understood, to confirm before it is written (launch checklist)
+
+
+class ChecklistItemWrite(CamelModel):
+    product: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    item: int = Field(ge=1, le=200)
+    value: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+
+
+class ChecklistApply(CamelModel):
+    """What the person confirmed in the chat: product columns to add and the cells to write."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, alias_generator=to_camel)
+    add: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]] = Field(default_factory=list, max_length=10)
+    updates: list[ChecklistItemWrite] = Field(default_factory=list, max_length=200)

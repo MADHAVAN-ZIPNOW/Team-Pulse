@@ -64,8 +64,15 @@ export function saveSessions(u: string, list: Session[]) {
 const COMMAND = /^(sheets?|go live|test mode|review|status|summary|manager|progress|short|guide|brief|connect|add|write|log|note|record|put|update|remove|disconnect|create|teampulse|team pulse)\b/i;
 const SMALLTALK = /^(h+i+|he+y+|hel+o+|hai|yo|ok(ay)?|thanks?( you)?|thank u|thx|bye|good (morning|afternoon|evening|night)|vanakkam|nandri|yes|no|sure|cool|great|nice|test)[\s!.?]*$/i;
 
+/** A statement that gives a value for a launch-checklist item ("Talkwise product name is Talkwise"): sent exactly as typed, never rewritten into a question. */
+const CHECK_ITEM = /\b(product name|tagline|problem statement|target audience|product category|usp|unique selling|competitor|pricing|price|logo|brand colou?rs?|typography|fonts?|brand guidelines|app icon|mockups?|domain|product description|key features|benefits|screenshots?|demo video|explainer|pitch deck|faq|testimonials?|core features|cross-browser|bug testing|performance testing|security testing|accessibility|landing page|ssl|hosting|database|payment gateway|analytics|error monitoring|privacy policy|terms and conditions|refund policy|cookie policy|trademark|data protection|launch strategy|social media|launch announcement|email campaign|beta users|influencer|launch offer|production url)\b/i;
+const CHECK_ASKING = /^\s*(what|which|who|how|why|when|where|is|are|do|does|can|could|show|list|tell|give|find|search|explain)\b/i;
+const CHECK_STATES = /(\bis\b|\bare\b|\bwas\b|:|=|\bdone\b|\bready\b|\bfinali[sz]ed\b|\bcompleted?\b|\bset to\b|\bbought\b|\bcreated\b|\bnot needed\b)/i;
+const looksLikeChecklist = (t: string) => !t.endsWith("?") && !CHECK_ASKING.test(t) && CHECK_ITEM.test(t) && CHECK_STATES.test(t);
+
 function needsUnderstanding(q: string) {
   const t = q.trim();
+  if (looksLikeChecklist(t)) return false;
   if (!t || t.startsWith("/") || COMMAND.test(t) || /https?:[/][/]/i.test(t) || /#?[0-9]{3,}/.test(t)) return false;
   if (SMALLTALK.test(t) || /checklist/i.test(t) || /^[A-Za-z][\w .-]{1,30}:\s/.test(t)) return false;
   return t.split(/\s+/).filter(Boolean).length <= 80;
@@ -312,7 +319,10 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
   async function submit(question: string) {
     const q = question.trim();
     if (!q || !scope || busy || checking) return;
-    if (!needsUnderstanding(q)) { void send(q); return; }
+    // right after a checklist proposal or write, a statement is a change to it: send it exactly as typed (no rewrite)
+    const lastA = [...messages].reverse().find((x) => x.role === "assistant");
+    const inChecklist = !!lastA && /I wrote this|Launch Checklist/.test(lastA.text) && !q.endsWith("?");
+    if (inChecklist || !needsUnderstanding(q)) { void send(q); return; }
     const history = messages.slice(-10).map((x) => ({ role: x.role, text: x.text.slice(0, 2500) }));
     const clip = attached.length ? `${attached.map((a) => `📎 ${a.name}`).join(String.fromCharCode(10))}${String.fromCharCode(10)}` : "";
     setMessages((m) => [...m, { role: "user", text: clip + q }]);

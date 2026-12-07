@@ -102,7 +102,7 @@ def test_a_statement_understood_as_a_checklist_update_goes_to_the_checklist(monk
     from app.routes import chat_routes
     from app.schemas.ask import AskRequest
     seen = {}
-    async def fake(request, session, note):
+    async def fake(request, session, note, history=None):
         seen["note"] = note
         return "ok"
     monkeypatch.setattr(chat_routes, "checklist_chat", fake)
