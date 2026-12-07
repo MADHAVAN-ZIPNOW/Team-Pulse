@@ -61,13 +61,13 @@ export function saveSessions(u: string, list: Session[]) {
   try { localStorage.setItem(sessKey(u), JSON.stringify(keep.map((x) => ({ ...x, messages: x.messages.slice(-40).map((m) => ({ ...m, text: m.text.slice(0, 6000) })) })))); } catch { /* storage may be full or blocked */ }
 }
 /** Commands, links, ids and long, carefully written questions go straight through; everything else is understood first (typos, missing words, mixed languages). */
-const COMMAND = /^(sheets?|go live|test mode|review|status|summary|manager|progress|short|guide|brief|connect|add|remove|disconnect|create|teampulse|team pulse)\b/i;
+const COMMAND = /^(sheets?|go live|test mode|review|status|summary|manager|progress|short|guide|brief|connect|add|write|log|note|record|put|update|remove|disconnect|create|teampulse|team pulse)\b/i;
 const SMALLTALK = /^(h+i+|he+y+|hel+o+|hai|yo|ok(ay)?|thanks?( you)?|thank u|thx|bye|good (morning|afternoon|evening|night)|vanakkam|nandri|yes|no|sure|cool|great|nice|test)[\s!.?]*$/i;
 
 function needsUnderstanding(q: string) {
   const t = q.trim();
   if (!t || t.startsWith("/") || COMMAND.test(t) || /https?:[/][/]/i.test(t) || /#?[0-9]{3,}/.test(t)) return false;
-  if (SMALLTALK.test(t)) return false;
+  if (SMALLTALK.test(t) || /checklist/i.test(t) || /^[A-Za-z][\w .-]{1,30}:\s/.test(t)) return false;
   return t.split(/\s+/).filter(Boolean).length <= 40;
 }
 

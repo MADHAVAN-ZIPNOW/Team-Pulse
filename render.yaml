@@ -64,6 +64,8 @@ services:
         sync: false
       - key: IDEAS_SHEET_URL           # Google Sheet the chat can answer from (Anyone with the link can view)
         sync: false
+      - key: DISCUSSION_TRACKER_URL     # team Discussion Tracker Excel link (needs the Microsoft sign-in)
+        sync: false
       - key: COOKIE_SECURE
         value: "true"
       - key: MEETING_AGENT_ENABLED

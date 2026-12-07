@@ -69,3 +69,30 @@ def test_a_greeting_is_answered_instantly_without_claude():
     from app.schemas.ask import AskRequest
     out = asyncio.run(ask(AskRequest(organization="dteksoftware", question="hii"), request, None, get_settings(), None))
     assert "Hi!" in out.answer and claude.prompts == []
+
+
+def test_connect_tracker_saves_the_link_and_a_question_reads_it():
+    from app.routes import chat_routes
+    from app.routes.chat_routes import ask
+    from app.schemas.ask import AskRequest
+    saved = {}
+    auto = SimpleNamespace(set_excel=lambda owner, url: saved.update(o=owner, u=url), excel=lambda owner: saved.get("u", ""))
+    state = SimpleNamespace(claude=FakeClaude("{}"), claude_usage=SimpleNamespace(active=None), team_review=None, sheets=None, auto=auto)
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="oid"), claude_source="own", claude_token=None)
+    url = "https://x.sharepoint.com/:x:/r/personal/a/_layouts/15/Doc.aspx?file=Discussion_Tracker.xlsx"
+    out = asyncio.run(ask(AskRequest(organization="o", question="connect tracker " + url), request, None, get_settings(), session))
+    assert "Connected" in out.answer and saved["u"] == url and saved["o"] == "oid"
+    assert chat_routes.TRACKER_WORDS.search("what decisions came from the discussion tracker")
+
+
+def test_add_to_tracker_without_a_saved_link_says_how_to_connect(monkeypatch):
+    monkeypatch.delenv("DISCUSSION_TRACKER_URL", raising=False)
+    from app.routes.chat_routes import ask
+    from app.schemas.ask import AskRequest
+    auto = SimpleNamespace(excel=lambda owner: "")
+    state = SimpleNamespace(claude=FakeClaude("{}"), claude_usage=SimpleNamespace(active=None), team_review=None, sheets=None, auto=auto, meetings=SimpleNamespace())
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="oid"), claude_source="own", claude_token=None)
+    out = asyncio.run(ask(AskRequest(organization="o", question="add to tracker: Monika sends the spec by Friday"), request, None, get_settings(), session))
+    assert "connect tracker" in out.answer
