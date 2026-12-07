@@ -124,6 +124,16 @@ async def add_project(body: ProjectBody, request: Request, session: Annotated[Se
     return {"ok": True, "repo": repo, "did": did}
 
 
+@router.post("/projects/{name}/approve/{pr}", dependencies=[Depends(require_same_origin)])
+async def approve_pr(name: str, pr: int, request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict:
+    """The admin said yes: TeamPulse approves and merges Claude's pull request."""
+    _admin(session, settings)
+    r = await request.app.state.team_review.claude_approve(name, pr)
+    if r == "unknown":
+        raise HTTPException(status_code=404, detail="That pull request is not waiting for approval.")
+    return {"ok": True, "result": r}
+
+
 @router.delete("/projects/{name}", dependencies=[Depends(require_same_origin)])
 async def remove_project(name: str, request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict:
     _admin(session, settings)

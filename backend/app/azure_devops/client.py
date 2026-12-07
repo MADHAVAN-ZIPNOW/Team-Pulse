@@ -385,6 +385,29 @@ class AzureDevOpsClient:
         except ValueError as exc:
             raise AzureDevOpsError("Azure DevOps returned an unreadable response.", 502) from exc
 
+    async def comment_pull_request(self, organization: str, project: str, repository: str, pr_id: int, text: str) -> None:
+        """A new comment thread on a pull request (the author, here Claude's worker, answers it)."""
+        body = {"comments": [{"parentCommentId": 0, "content": text[:8000], "commentType": 1}], "status": 1}
+        await self._write("POST", f"{self._pr_base(organization, project, repository)}/{int(pr_id)}/threads", body)
+
+    async def my_identity_id(self, organization: str) -> str:
+        data = await self._get_json(f"{ADO_HOST}/{seg(organization)}/_apis/connectionData", {"api-version": "7.1-preview"})
+        return str((data.get("authenticatedUser") or {}).get("id") or "")
+
+    async def vote_pull_request(self, organization: str, project: str, repository: str, pr_id: int, reviewer_id: str, vote: int = 10) -> None:
+        """vote 10 = approved, 5 = approved with suggestions, -10 = rejected."""
+        await self._write("PUT", f"{self._pr_base(organization, project, repository)}/{int(pr_id)}/reviewers/{seg(reviewer_id)}", {"vote": vote})
+
+    async def complete_pull_request(self, organization: str, project: str, repository: str, pr_id: int, last_commit_id: str) -> dict[str, Any]:
+        """Merges the pull request (a merge commit, never squashed, so TeamPulse sees it as a merge and not a direct push)."""
+        body = {"status": "completed", "lastMergeSourceCommit": {"commitId": last_commit_id},
+                "completionOptions": {"mergeStrategy": "noFastForward", "deleteSourceBranch": False}}
+        resp = await self._write("PATCH", f"{self._pr_base(organization, project, repository)}/{int(pr_id)}", body)
+        try:
+            return resp.json()
+        except ValueError:
+            return {}
+
     async def delete_work_item(self, organization: str, project: str, work_item_id: int) -> None:
         """Moves the work item to the project's recycle bin (it can be restored there); it is not destroyed."""
         await self._write("DELETE", build_url(organization, "wit", "workitems", str(int(work_item_id)), project=project))

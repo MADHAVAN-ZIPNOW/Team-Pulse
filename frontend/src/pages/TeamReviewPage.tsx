@@ -21,7 +21,7 @@ function Pager({ page, pages, set }: { page: number; pages: number; set: (n: num
   );
 }
 
-const EMPTY: TeamProjectIn = { name: "", owner: "", email: "", repo: "", specText: "", weeks: 4, endDate: "", tasks: [], createRepo: true, createItems: true, mailTasks: true };
+const EMPTY: TeamProjectIn = { name: "", owner: "Claude", email: "", repo: "", specText: "", weeks: 4, endDate: "", tasks: [], createRepo: true, createItems: true, mailTasks: true };
 
 function AddForm({ onClose, onDone }: { onClose: () => void; onDone: (msg: string) => void }) {
   const [f, setF] = useState<TeamProjectIn>(EMPTY);
@@ -45,8 +45,8 @@ function AddForm({ onClose, onDone }: { onClose: () => void; onDone: (msg: strin
         <h2 className="col-span-2 text-[16px] font-semibold">Give someone a project</h2>
         <label className="text-[12px]">Project name<input className={inp} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. DoseCircle" /></label>
         <label className="text-[12px]">Repo name in Azure (project Lawyer AI)<input className={inp} value={f.repo} onChange={(e) => setF({ ...f, repo: e.target.value })} placeholder="defaults to the project name" /></label>
-        <label className="text-[12px]">Person's full name<input className={inp} value={f.owner} onChange={(e) => setF({ ...f, owner: e.target.value })} /></label>
-        <label className="text-[12px]">Person's e-mail<input className={inp} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
+        <label className="text-[12px]">Person (Claude = the Automation worker builds it)<input className={inp} value={f.owner} onChange={(e) => setF({ ...f, owner: e.target.value })} /></label>
+        <label className="text-[12px]">Person's e-mail (not needed for Claude)<input className={inp} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
         <label className="col-span-2 text-[12px]">What it needs: the full spec (features, rules, database, API, UI texts...)
           <textarea className={`${inp} h-[150px]`} value={f.specText} onChange={(e) => setF({ ...f, specText: e.target.value })} /></label>
         <label className="text-[12px]">Tasks, one per line: <i>week | title | done when</i> (empty = the standard 8 tasks)
@@ -60,7 +60,7 @@ function AddForm({ onClose, onDone }: { onClose: () => void; onDone: (msg: strin
           {err && <div className="rounded bg-[#fde7e9] p-2 text-[#a4262c]">{err}</div>}
         </div>
         <div className="col-span-2 flex justify-end gap-2"><button className={btn} onClick={onClose}>Cancel</button>
-          <button className={primary} disabled={busy || !f.name || !f.owner || !f.email || !f.endDate} onClick={submit}>{busy ? "Adding…" : "Add and start watching"}</button></div>
+          <button className={primary} disabled={busy || !f.name || !f.owner || (!f.email && f.owner.trim().toLowerCase() !== "claude") || !f.endDate} onClick={submit}>{busy ? "Adding…" : "Add and start watching"}</button></div>
       </div>
     </div>
   );
@@ -133,6 +133,12 @@ export function TeamReviewPage() {
                     <h2 className="text-[18px] font-semibold">{name} <span className="text-[13px] font-normal text-[#605e5c]">· {p.owner} · {p.email}</span></h2>
                     <div className="text-[12px] text-[#605e5c]">Repo <a className="text-[#0078d4] underline" href={p.repoUrl} target="_blank" rel="noreferrer">{p.repo}</a> · started {p.started} · <b>ends {p.endDate}</b> · {created ? `${created} work items in Azure Boards` : "work items not created yet"}
                       {last ? ` · last score ${last.score}/100 (${dt(last.ts)})` : " · not reviewed yet (nothing pushed)"}</div>
+                    {p.ai && (p.approvals ?? []).map((a) => (
+                      <div key={a.pr} className="mt-2 flex flex-wrap items-center gap-2 rounded border border-[#c7e0f4] bg-[#eff6fc] px-3 py-2 text-[13px]">
+                        <span>TeamPulse reviewed Claude's pull request <b>!{a.pr}</b> ({a.src} → {a.tgt}) and it is clean. Approve and merge it?</span>
+                        <button className={btn} disabled={busy} onClick={() => act("Approve", () => api.teamPost(`projects/${encodeURIComponent(name)}/approve/${a.pr}`, {}))}>Yes, approve</button>
+                      </div>))}
+                    {p.ai && p.deploy && <div className="mt-1 text-[12px] text-[#107c10]">Deploy to Render started by the worker (job {p.deploy}).</div>}
                     {p.violations.length > 0 && <div className="mt-1 text-[12px] text-[#a4262c]">⚠ {p.violations[p.violations.length - 1]}</div>}
                   </div>
                   <div className="flex flex-wrap gap-2">

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import time
 import urllib.error
 import urllib.request
@@ -176,6 +177,38 @@ class ShipMixin:
         st["_github_last"] = name
         self.save(st)
         rep.finish(True, f"Created {repo['url']} and pushed the first version. Say \"deploy {name}\" to put it on Render.")
+
+    def ship_mirror(self, project: str, repo_name: str, raw_name: str, rep: Any) -> None:
+        """TeamPulse's Claude projects live in Azure Repos. When every task is merged to main, copy main to a GitHub repository and deploy it (free Render plan)."""
+        name = gitops.slug(raw_name or repo_name, 40)
+        gh = self._gh()
+        repos = {r["name"].lower(): r for r in self.az.repos(project)}
+        az_repo = repos.get(repo_name.lower())
+        if not az_repo:
+            raise ShipError(f"The Azure repository {repo_name} was not found in {project}.")
+        d = self.cfg.home / "github" / name
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
+        d.parent.mkdir(parents=True, exist_ok=True)
+        gitops.run(["clone", "-q", "--branch", "main", az_repo["remoteUrl"], str(d)], d.parent, self.az.git_env())
+        rep.event("step", f"Copied main of {repo_name} from Azure Repos")
+        rec = self.state().get("_github", {}).get(name)
+        if rec and rec.get("clone"):
+            repo = {"url": rec["url"], "clone": rec["clone"], "full": name}
+        elif gh.exists(name):
+            owner = gh.login()
+            repo = {"url": f"https://github.com/{owner}/{name}", "clone": f"https://github.com/{owner}/{name}.git", "full": f"{owner}/{name}"}
+        else:
+            repo = gh.create_repo(name, private=os.getenv("GITHUB_PRIVATE", "1") != "0")
+            rep.event("step", f"Created the GitHub repository {repo['full']}", url=repo["url"])
+        gitops.run(["remote", "set-url", "origin", repo["clone"]], d)
+        gitops.run(["push", "-f", "origin", "main"], d, gh.git_env())
+        rep.event("push", f"Copied main to {repo['url']}", url=repo["url"])
+        st = self.state()
+        st.setdefault("_github", {})[name] = {**(rec or {}), "url": repo["url"], "clone": repo["clone"], "dir": str(d), "t": time.time()}
+        st["_github_last"] = name
+        self.save(st)
+        self.ship_deploy(name, {"text": ""}, rep)
 
     def ship_deploy(self, target: str, job: dict[str, Any], rep: Any) -> None:
         st = self.state()

@@ -173,6 +173,12 @@ class Engine(ShipMixin):
 
     def _run(self, job: dict[str, Any], rep: Reporter) -> None:
         project = (job.get("project") or "").strip() or self.cfg.project
+        if self._meta.get("ship") == "mirror":  # TeamPulse: every task of a Claude project is on main in Azure Repos, so copy it to GitHub and deploy it
+            try:
+                self.ship_mirror(project, str(self._meta.get("repo", "")), str(self._meta.get("app", "")), rep)
+            except ShipError as exc:
+                rep.finish(False, str(exc))
+            return
         if job["kind"] == "auto":  # spoken or free text: Claude decides what was asked, and in which project
             try:
                 known = self.az.projects()
@@ -267,7 +273,7 @@ class Engine(ShipMixin):
             only = {int(x) for x in str(meta.get("tasks", "")).split(",") if x.strip().isdigit()}
             kids = [{"id": k["id"], "title": k["fields"]["System.Title"], "description": k["fields"].get("System.Description", "")} for k in self.az.children(pbi_id)
                     if k["fields"].get("System.State") not in ("Done", "Closed", "Removed") and (not only or k["id"] in only)]
-            repo = self.pick_repo(goal, repos, rep, project)
+            repo = next((r for r in repos if r["name"].lower() == str(meta.get("repo", "")).lower()), None) or self.pick_repo(goal, repos, rep, project)  # TeamPulse names the repo it created
             if not kids:
                 rep.event("step", "The PBI has no sub-tasks, so Claude is planning them.")
                 plan = self.plan(goal, names, rep)

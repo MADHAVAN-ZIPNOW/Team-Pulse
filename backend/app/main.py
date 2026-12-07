@@ -122,6 +122,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.team_review = TeamReview(
         AzureDevOpsClient(app.state.http, _ado_token, settings.azure_devops_api_version), app.state.claude, claude_mailer,
         os.getenv("TEAM_REVIEW_FILE") or str(Path(__file__).resolve().parents[2] / "data" / "team_review.json"), model=settings.radar_model or None)
+    if settings.worker_token:  # Claude's projects: the worker on the team PC takes the work through the same job queue as the Automation tab
+        from .services.claude_dev import JobQueue
+        app.state.team_review.jobs = JobQueue(app.state.http, os.getenv("TEAMPULSE_JOBS_URL", "https://team-pulse-po1t.onrender.com"), settings.worker_token)
     app.state.sheets = SheetSource(app.state.http, str((Path(os.environ["SESSION_DIR"]).parent if os.getenv("SESSION_DIR") else Path(__file__).resolve().parents[2] / "data") / "sheets.json"),
                                    [("Innovative ideas", os.getenv("IDEAS_SHEET_URL", ""))] if os.getenv("IDEAS_SHEET_URL") else [])  # the sheet link is a setting, not code
     team_task = asyncio.create_task(app.state.team_review.run_forever()) if os.getenv("TEAMPULSE_ENABLED", "0" if os.getenv("RENDER") else "1") != "0" else None  # off on Render by default: it needs the az CLI of the PC, and a second copy would mail twice

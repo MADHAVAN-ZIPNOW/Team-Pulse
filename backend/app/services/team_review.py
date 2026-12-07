@@ -38,7 +38,7 @@ AREA_LABEL = {"specMatch": "Spec match", "dbApi": "Database and API", "ui": "UI,
 
 # (number, title, week, what "done" means). App-specific lines are filled in by _criteria().
 ITEMS = [
-    (1, "Project setup, CI pipeline, lint rules", 1, "Repo has main (protected), develop and feature/<item-id>-<name> branches; CI pipeline runs lint and tests on every PR; lint rules for Flutter (null safety, no print) and Node.js 20/Express; environment variables for all config."),
+    (1, "Project setup, CI pipeline, lint rules", 1, "Repo has main (protected), development and feature/<item-id>-<name> branches; CI pipeline runs lint and tests on every PR; lint rules for Flutter (null safety, no print) and Node.js 20/Express; environment variables for all config."),
     (2, "Database schema and migrations", 1, "PostgreSQL schema and migrations match the spec tables, columns, check constraints and indexes exactly."),
     (3, "Authentication API", 2, "{auth} JWT access token 15 minutes plus refresh token 7 days; /api/v1 JSON camelCase; error shape {\"error\":{\"code\",\"message\"}}; one success and one failure test per endpoint."),
     (4, "Core feature API", 2, "All endpoints listed in the spec exist under /api/v1 with Joi or Zod validation, parameterized SQL only, the spec's business rules enforced, one success and one failure test per endpoint."),
@@ -67,7 +67,10 @@ def _spec(name: str) -> str:
     return (SPEC_DIR / name).read_text(encoding="utf8")
 
 
-class TeamReview:
+from .claude_dev import ClaudeDevMixin, branch_name  # noqa: E402
+
+
+class TeamReview(ClaudeDevMixin):
     def __init__(self, client: Any, claude: Any, mailer: Any, state_file: str, model: str | None = None, tz_offset_min: int = 330) -> None:
         self.client, self.claude, self.mailer, self.model = client, claude, mailer, model
         self.state_file = Path(state_file)
@@ -96,21 +99,26 @@ class TeamReview:
         """Every person + project being watched. DoseCircle and UseItUp are built in; more are added from the Team Reviews page."""
         out: dict[str, dict[str, Any]] = {}
         for name, c in APPS.items():
-            out[name] = {**c, "specText": _spec(c["spec"]), "weeks": 4, "endDate": DEADLINE, "tasks": [], "builtIn": True}
+            out[name] = {**c, "specText": _spec(c["spec"]), "weeks": 4, "endDate": DEADLINE, "tasks": [], "builtIn": True, "ai": False}
         for name, c in (self.state.get("projects") or {}).items():
             if isinstance(c, dict) and c.get("email") and c.get("repo"):
                 out[name] = {"owner": c.get("owner", ""), "email": c["email"], "repo": c["repo"], "specText": c.get("specText", ""),
-                             "weeks": int(c.get("weeks") or 4), "endDate": c.get("endDate") or DEADLINE, "tasks": c.get("tasks") or [], "builtIn": False}
+                             "weeks": int(c.get("weeks") or 4), "endDate": c.get("endDate") or DEADLINE, "tasks": c.get("tasks") or [], "builtIn": False,
+                             "ai": bool(c.get("ai"))}
         return out
 
     def add_project(self, name: str, owner: str, email: str, repo: str, spec_text: str, weeks: int = 4, tasks: list[dict[str, Any]] | None = None, end_date: str = "") -> dict[str, Any]:
         name = re.sub(r"\s+", " ", name).strip()[:60]
+        ai = owner.strip().lower() == "claude"  # "Claude" is the default person: the Automation worker builds it, TeamPulse reviews it
+        if ai and "@" not in email:
+            email = MANAGER
         if not name or not owner.strip() or "@" not in email or not repo.strip():
             raise ValueError("Give the project name, the person's name and e-mail, and the repository.")
         clean = [{"title": str(t.get("title", ""))[:200], "week": max(1, min(int(t.get("week") or 1), 26)), "criteria": str(t.get("criteria", ""))[:2000]}
                  for t in (tasks or []) if isinstance(t, dict) and str(t.get("title", "")).strip()][:40]
         self.state["projects"][name] = {"owner": owner.strip()[:80], "email": email.strip().lower()[:120], "repo": repo.strip()[:100], "specText": spec_text[:60000],
                                         "weeks": max(1, min(int(weeks or 4), 26)), "endDate": self._valid_date(end_date) or (self._now().date() + timedelta(days=7 * max(1, min(int(weeks or 4), 26)))).strftime("%Y-%m-%d"), "tasks": clean}
+        self.state["projects"][name]["ai"] = ai
         self.apps = self._projects()
         self.save()
         return self.apps[name]
@@ -182,7 +190,7 @@ class TeamReview:
         for n, title, week, crit in items:
             crit = crit.replace("{auth}", APP_AUTH.get(app, "Authentication as described in the project spec.")).replace("{notif}", APP_NOTIF.get(app, "Notifications as described in the project spec."))
             out.append({"n": n, "title": f"[{app}] {n}. {title}", "week": week, "due": self._due(app, week).strftime("%Y-%m-%d"),
-                        "assignee": cfg["email"], "acceptance": f"{crit}\nSpec: see the {app} section of the TeamPulse specification.",
+                        "assignee": "Claude" if cfg.get("ai") else cfg["email"], "acceptance": f"{crit}\nSpec: see the {app} section of the TeamPulse specification.",
                         "description": f"{app} item {n} of {total}, owner {cfg['owner']}. Due {self._due(app, week).strftime('%Y-%m-%d')}. Final end date for the whole project: {self._end_date(app).strftime('%Y-%m-%d')}."})
         return out
 
@@ -198,12 +206,52 @@ class TeamReview:
         for it in plan:
             if str(it["n"]) in st["items"]:
                 continue
-            res = await self.client.create_work_item(ORG, PROJECT, wtype, it["title"], description=it["description"], acceptance_criteria=it["acceptance"],
-                                                     tags=f"TeamPulse;{app}", assigned_to=it["assignee"])
+            kw = dict(description=it["description"], acceptance_criteria=it["acceptance"], tags=f"TeamPulse;{app}" + (";Claude" if self.is_ai(app) else ""))
+            try:
+                res = await self.client.create_work_item(ORG, PROJECT, wtype, it["title"], assigned_to=it["assignee"], **kw)
+            except Exception:  # noqa: BLE001 - "Claude" is not an Azure DevOps user in every organization: then it is left unassigned and tagged Claude
+                if not self.is_ai(app):
+                    raise
+                res = await self.client.create_work_item(ORG, PROJECT, wtype, it["title"], **kw)
             st["items"][str(it["n"])] = {"id": res.get("id"), "title": it["title"], "due": it["due"], "type": wtype}
             made.append(res.get("id"))
+            if self.is_ai(app):  # the worker builds from sub-tasks: TeamPulse makes them under the PBI (the worker adds more if it needs)
+                st["items"][str(it["n"])]["subs"] = await self._claude_subtasks(app, res.get("id"), it)
         self.save()
+        if self.is_ai(app) and made:
+            await self._claude_items_mail(app)
         return {"app": app, "created": True, "workItemType": wtype, "ids": made}
+
+    @staticmethod
+    def _sub_titles(it: dict[str, Any]) -> list[str]:
+        """The acceptance text, one sub-task per line or sentence (at most 6), plus tests and README."""
+        crit = str(it["acceptance"]).split("\nSpec:")[0]
+        parts = [re.sub(r"^[\-\*\d.)\s]+", "", x).strip() for x in re.split(r"\n|;|(?<=[.!?])\s+", crit)]
+        parts = [x for x in parts if len(x) > 3][:6]
+        return [*parts, "Tests and README for this item"]
+
+    async def _claude_subtasks(self, app: str, pbi: int | None, it: dict[str, Any]) -> list[dict[str, Any]]:
+        if not pbi:
+            return []
+        out = []
+        for t in self._sub_titles(it):
+            try:
+                r = await self.client.create_work_item(ORG, PROJECT, "Task", t[:200], description=f"Part of {it['title']}. Built by Claude (the Automation worker); reviewed by TeamPulse.",
+                                                       parent_id=pbi, tags=f"TeamPulse;{app};Claude")
+            except Exception as exc:  # noqa: BLE001
+                log.warning("sub-task for %s could not be created (%s)", app, type(exc).__name__)
+                break
+            out.append({"id": r.get("id"), "title": t[:200]})
+        return out
+
+    async def _claude_items_mail(self, app: str) -> None:
+        e, st = html.escape, self._app(app)
+        rows = "".join(f"<tr><td>#{v.get('id')}</td><td><b>{e(v['title'])}</b></td><td>" + "<br>".join(f"#{x['id']} {e(x['title'])}" for x in v.get("subs", [])) + "</td></tr>"
+                       for v in st["items"].values())
+        body = (f"<p>For <b>{e(app)}</b> TeamPulse created these work items for <b>Claude</b> (the Automation worker). They are unassigned and tagged Claude; "
+                f"TeamPulse made the sub-tasks too, and the worker builds from them on feature branches in <b>{e(self.apps[app]['repo'])}</b>.</p>"
+                f"<table border='1' cellpadding='6' style='border-collapse:collapse'><tr><th>PBI</th><th>Title</th><th>Sub-tasks</th></tr>{rows}</table>")
+        await self._deliver("tasks", app, f"[TeamPulse] {app}: work items and sub-tasks created for Claude", body, [MANAGER], force=True)
 
     async def late_items(self, app: str) -> list[dict[str, Any]]:
         """Items more than 2 working days past their due date that are not Done."""
@@ -254,7 +302,7 @@ class TeamReview:
                 f"They are also in Azure Boards (project {e(PROJECT)}), assigned to you.</p>"
                 "<table border='1' cellpadding='6' style='border-collapse:collapse'><tr><th>#</th><th>Task</th><th>Target</th><th>Done when</th></tr>" + rows + "</table>"
                 f"<p>Your repo: <a href='{self.repo_url(app)}'>{self.repo_url(app)}</a></p>"
-                "<p><b>How we work:</b> branches main (protected), develop and feature/&lt;item-id&gt;-&lt;short-name&gt;; no direct push to main; commit messages like "
+                "<p><b>How we work:</b> branches main (protected), development and feature/&lt;item-id&gt;-&lt;short-name&gt;; no direct push to main; commit messages like "
                 "<code>feat(auth): add otp verify</code>; every Pull Request has the work item id in its title, what/why/how tested, and a screenshot for UI changes (max 400 changed lines); "
                 "no secrets or hardcoded URLs in code.</p>"
                 "<p>TeamPulse reads every push to your repo, compares it with the project spec and e-mails you a score and exactly what to change. "
@@ -338,7 +386,7 @@ class TeamReview:
             rows += (f"<tr><td>{p['n']}</td><td>{e(p['title'].split('. ', 1)[-1])}</td><td><code>feature/{wid or '&lt;id&gt;'}-{self._slug(p['title'])}</code></td><td>{p['due']}</td></tr>")
         body = (f"<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px'><p>Hi {e(first)},</p>"
                 f"<p>What TeamPulse expects to find in <b>{e(cfg['repo'])}</b> ({repo_url}). Final end date: <b>{self._end_date(app).strftime('%d %b %Y')}</b>.</p>"
-                "<ul><li>Branches: <b>main</b> (protected, no direct push), <b>develop</b>, and one branch per task named as below.</li>"
+                "<ul><li>Branches: <b>main</b> (protected, no direct push), <b>development</b>, and one branch per task named as below.</li>"
                 "<li>Commit messages: type(scope): summary, with type feat, fix, test, docs or refactor.</li>"
                 "<li>Every Pull Request: work item id in the title, what / why / how tested, a screenshot for UI changes, at most 400 changed lines.</li>"
                 "<li>No secrets, keys or hardcoded URLs in code.</li></ul>"
@@ -467,7 +515,7 @@ class TeamReview:
                 + self._md_html(cfg.get("specText", "")) + "<h2>2. Rules for how the code is written</h2>" + self._md_html(_spec("rules.md").split("## Timeline")[0]) +
                 f"<h2>3. Project, repository and end date</h2><p><b>Project:</b> {e(app)} &nbsp; <b>Repository:</b> {e(cfg['repo'])} ({self.repo_url(app)}) &nbsp; <b>Final end date:</b> {end}</p>"
                 "<h2>4. What will be checked in your repo</h2><ul>"
-                "<li>Branches: main (protected), develop, and one branch per task named as in the table.</li>"
+                "<li>Branches: main (protected), development, and one branch per task named as in the table.</li>"
                 "<li>Commit messages in the form type(scope): summary, type is feat, fix, test, docs or refactor.</li>"
                 "<li>Every Pull Request: work item id in the title, what / why / how tested, a screenshot for UI changes, at most 400 changed lines.</li>"
                 "<li>No secrets, keys or hardcoded URLs in code. Build only what the spec lists (MVP). Ask Madhavan if anything is unclear.</li></ul>"
@@ -591,15 +639,16 @@ class TeamReview:
 
     def _violations(self, app: str, branch: str, commits: list[dict[str, Any]]) -> list[str]:
         owner = self.apps[app]["email"].lower()
+        allowed = {owner, MANAGER, *(["noreply@anthropic.com"] if self.is_ai(app) else [])}  # Claude's worker commits as noreply@anthropic.com
         out = []
         for c in commits:
             who = ((c.get("author") or {}).get("email") or "").lower()
             sha = c.get("commitId", "")[:8]
-            if who and who not in (owner, MANAGER):
+            if who and who not in allowed:
                 out.append(f"Commit {sha} in {app} was made by {who}, not by its owner {self.apps[app]['owner']}.")
-            br = branch.removeprefix("refs/heads/")
-            if br in ("main", "develop") and len(c.get("parents") or []) <= 1 and who != MANAGER and c.get("commitId") not in self._app(app).get("merged", []):
-                out.append(f"Commit {sha} went straight to {br} (a direct push, not through a Pull Request). Nothing may go to develop or main without TeamPulse's confirmation.")
+            br = branch_name(branch)
+            if br in ("main", "development") and len(c.get("parents") or []) <= 1 and who != MANAGER and c.get("commitId") not in self._app(app).get("merged", []):
+                out.append(f"Commit {sha} went straight to {br} (a direct push, not through a Pull Request). Nothing may go to development or main without TeamPulse's confirmation.")
         return out
 
     # -- scoring with Claude ---------------------------------------------------------------------------------------
@@ -682,8 +731,8 @@ class TeamReview:
                          + ul([f"#{x['id']} {x['title']}" + ("" if x.get("new") else " (already open)") for x in subs]))
         if extra:
             parts.append("<h3>Process notes</h3>" + ul(extra))
-        parts.append("<p style='color:#a00'><b>Rule:</b> do not push or raise a Pull Request to develop or main until TeamPulse confirms the task is DONE in a separate mail. "
-                     "Only that mail allows a Pull Request to develop; after it is merged and TeamPulse has reviewed develop, a second mail allows the Pull Request to main.</p>")
+        parts.append("<p style='color:#a00'><b>Rule:</b> do not push or raise a Pull Request to development or main until TeamPulse confirms the task is DONE in a separate mail. "
+                     "Only that mail allows a Pull Request to development; after it is merged and TeamPulse has reviewed development, a second mail allows the Pull Request to main.</p>")
         return subject, "<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px'>" + "".join(parts) + "</div>"
 
     async def _deliver(self, kind: str, app: str, subject: str, body: str, to: list[str], cc: list[str] | None = None, force: bool = False) -> bool:
@@ -716,48 +765,49 @@ class TeamReview:
             self.busy.discard(app)
 
     def _pr_stage(self, app: str, pr: dict[str, Any], prev: dict[str, Any] | None, src: str, tgt: str, title: str) -> list[str]:
-        """Moves a task through: building -> may-pr-develop -> in-develop -> may-pr-main -> complete, and flags anything done out of order."""
+        """Moves a task through: building -> may-pr-development -> in-development -> may-pr-main -> complete, and flags anything done out of order."""
         st, out = self._app(app), []
+        src, tgt = branch_name(src), branch_name(tgt)
         tasks = st.setdefault("tasks", {})
         m = re.match(r"feature/(\d+)-", src)
         status = pr.get("status")
-        if m and tgt in ("develop", "main"):
+        if m and tgt in ("development", "main"):
             rec = tasks.setdefault(m.group(1), {"stage": "building"})
             if prev is None and status == "active" and rec.get("stage", "building") == "building":
                 note = f"{title}: a Pull Request to {tgt} was raised for task #{m.group(1)} before TeamPulse confirmed the task is DONE."
                 out.append(note)
                 st["violations"] = [*st["violations"], note][-50:]
-            if status == "completed" and (prev is None or prev.get("status") != "completed") and tgt == "develop":
+            if status == "completed" and (prev is None or prev.get("status") != "completed") and tgt == "development":
                 if rec.get("stage", "building") == "building":
-                    note = f"{title}: task #{m.group(1)} was merged into develop before TeamPulse confirmed it is DONE."
+                    note = f"{title}: task #{m.group(1)} was merged into development before TeamPulse confirmed it is DONE."
                     out.append(note)
                     st["violations"] = [*st["violations"], note][-50:]
                 rec["stage"] = "in-develop"
-                out.append(f"Task #{m.group(1)} is in develop now; TeamPulse will review develop before a Pull Request to main is allowed.")
-        if src == "develop" and tgt == "main" and status == "completed" and (prev is None or prev.get("status") != "completed"):
+                out.append(f"Task #{m.group(1)} is in development now; TeamPulse will review development before a Pull Request to main is allowed.")
+        if src == "development" and tgt == "main" and status == "completed" and (prev is None or prev.get("status") != "completed"):
             for tid, rec in tasks.items():
                 if rec.get("stage") == "may-pr-main":
                     rec["stage"] = "complete"
                     out.append(f"Task #{tid} is complete: merged to main after TeamPulse confirmed it.")
                 elif rec.get("stage") in ("building", "may-pr-develop", "in-develop"):
-                    note = f"develop was merged into main while task #{tid} was not yet verified by TeamPulse (stage {rec.get('stage')})."
+                    note = f"development was merged into main while task #{tid} was not yet verified by TeamPulse (stage {rec.get('stage')})."
                     out.append(note)
                     st["violations"] = [*st["violations"], note][-50:]
         return out
 
     async def approval_mail(self, app: str, kind: str, task_ids: list[str]) -> None:
-        """TeamPulse's explicit yes. Only this mail lets a developer raise a Pull Request (first to develop, later develop to main)."""
+        """TeamPulse's explicit yes. Only this mail lets a developer raise a Pull Request (first to development, later development to main)."""
         e, cfg = html.escape, self.apps[app]
         titles = {str((self._app(app)["items"].get(str(p["n"])) or {}).get("id")): p["title"].split(". ", 1)[-1] for p in self.plan_items(app)}
         lst = "<ul>" + "".join(f"<li>#{e(t)} {e(titles.get(t, ''))}</li>" for t in task_ids) + "</ul>"
         if kind == "develop":
-            msg = f"<p>TeamPulse has reviewed this work and confirms it is <b>DONE</b>. You may now raise a Pull Request from the task branch to <b>develop</b>:</p>{lst}"
-            subject = f"[TeamPulse] {app} - APPROVED: Pull Request to develop allowed for task(s) {', '.join('#' + t for t in task_ids)}"
+            msg = f"<p>TeamPulse has reviewed this work and confirms it is <b>DONE</b>. You may now raise a Pull Request from the task branch to <b>development</b>:</p>{lst}"
+            subject = f"[TeamPulse] {app} - APPROVED: Pull Request to development allowed for task(s) {', '.join('#' + t for t in task_ids)}"
         else:
-            msg = f"<p>TeamPulse has reviewed <b>develop</b> with this work in it and confirms it is correct. You may now raise a Pull Request from <b>develop</b> to <b>main</b> for:</p>{lst}"
-            subject = f"[TeamPulse] {app} - APPROVED: Pull Request develop to main allowed for task(s) {', '.join('#' + t for t in task_ids)}"
+            msg = f"<p>TeamPulse has reviewed <b>development</b> with this work in it and confirms it is correct. You may now raise a Pull Request from <b>development</b> to <b>main</b> for:</p>{lst}"
+            subject = f"[TeamPulse] {app} - APPROVED: Pull Request development to main allowed for task(s) {', '.join('#' + t for t in task_ids)}"
         body = (f"<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px'><p>Hi {e(cfg['owner'].split()[0])},</p>{msg}"
-                "<p>This confirmation applies only to what is listed here. Nothing else may go to develop or main without TeamPulse's confirmation.</p></div>")
+                "<p>This confirmation applies only to what is listed here. Nothing else may go to development or main without TeamPulse's confirmation.</p></div>")
         await self._deliver("approval", app, subject, body, [cfg["email"]], [MANAGER])
         await self._deliver("approval-note", app, f"[TeamPulse] I approved {app}: {kind} ({', '.join('#' + t for t in task_ids)})",
                             f"<p>I confirmed {e(app)} task(s) {e(', '.join('#' + t for t in task_ids))} for a Pull Request to {e(kind)}. "
@@ -782,7 +832,7 @@ class TeamReview:
             desc = (f"Found by TeamPulse on branch {branch.removeprefix('refs/heads/')}." + "\n" + f"Status: {f.get('status')}  Severity: {f.get('severity')}" + "\n"
                     + f"File: {f.get('file', '')} {f.get('line', '')}" + "\n" + f"Spec says: {f.get('spec', '')}" + "\n" + f"Code does: {f.get('code', '')}" + "\n" + f"Required: {f.get('fix', '')}")
             try:
-                r = await self.client.create_work_item(ORG, PROJECT, "Task", title, description=desc, parent_id=task["id"], tags="TeamPulse", assigned_to=self.apps[app]["email"])
+                r = await self.client.create_work_item(ORG, PROJECT, "Task", title, description=desc, parent_id=task["id"], tags="TeamPulse" + (";Claude" if self.is_ai(app) else ""), assigned_to="" if self.is_ai(app) else self.apps[app]["email"])
                 if it:
                     await self.client.set_work_item_iteration(ORG, r["id"], it)
             except Exception as exc:  # noqa: BLE001
@@ -856,7 +906,7 @@ class TeamReview:
         _span = max(1, (self._end_date(app) - _start).days)
         week = min(int(self.apps[app].get('weeks', 4)), max(1, -(-int(self.apps[app].get('weeks', 4)) * (self._now().date() - _start).days // _span)))
         task = self._task_of(app, branch)
-        if branch.removeprefix("refs/heads/") not in ("main", "develop") and task is None:
+        if branch_name(branch) not in ("main", "development") and task is None:
             extra.append(f"Branch {branch} is not named feature/<work item id>-<name>, so it cannot be tied to one of the 8 tasks.")
         try:
             res = await self._ask(self._prompt(app, branch, commits, files, paths, extra, week, task))
@@ -868,7 +918,12 @@ class TeamReview:
         prev = st["scores"][-1]["score"] if st["scores"] else None
         subs = await self.make_subtasks(app, branch, task, res) if task else []
         subject, body = self._email(app, branch, commits, res, score, areas, prev, extra, task, subs)
-        sent = await self._deliver("developer", app, subject, body, [self.apps[app]["email"]], [MANAGER])
+        if self.is_ai(app):  # nobody to mail: what is missing goes to Claude as a comment on its pull request, which the worker answers
+            sent = False
+            await self.claude_feedback(app, branch, res)
+            await self.claude_fix(app, branch, task, subs)  # the new bug-fix sub-tasks go to the worker like a developer's
+        else:
+            sent = await self._deliver("developer", app, subject, body, [self.apps[app]["email"]], [MANAGER])
         st["scores"] = [*st["scores"], {"ts": time.time(), "score": score, "areas": areas, "branch": branch}][-60:]
         if task:
             rec = st.setdefault("tasks", {}).setdefault(str(task["id"]), {"stage": "building"})
@@ -876,17 +931,23 @@ class TeamReview:
             if rec["status"] == "DONE" and rec.get("stage", "building") == "building":
                 rec["stage"] = "may-pr-develop"
                 self.save()
-                await self.approval_mail(app, "develop", [str(task["id"])])
+                if not self.is_ai(app):
+                    await self.approval_mail(app, "develop", [str(task["id"])])
             elif rec["status"] != "DONE" and rec.get("stage") == "may-pr-develop":
                 rec["stage"] = "building"  # new pushes broke the approval: it must be reviewed again
-        if branch.removeprefix("refs/heads/") == "develop":
+            if self.is_ai(app) and rec["status"] == "DONE" and rec.get("stage") == "may-pr-develop" and not self.must_fix(res):
+                await self.claude_ask(app, branch, "development")  # clean review: the admin is asked to approve the feature pull request
+        if branch_name(branch) == "development":
             high = [f for f in (res.get("findings") or []) if isinstance(f, dict) and f.get("severity") == "High" and f.get("status") in ("MISMATCH", "MISSING", "EXTRA") and f.get("since") != "fixed"]
             ready = [tid for tid, r in st.get("tasks", {}).items() if r.get("stage") == "in-develop"]
             if ready and not high:
                 for tid in ready:
                     st["tasks"][tid]["stage"] = "may-pr-main"
                 self.save()
-                await self.approval_mail(app, "main", ready)
+                if not self.is_ai(app):
+                    await self.approval_mail(app, "main", ready)
+            if self.is_ai(app) and not high and any(r.get("stage") == "may-pr-main" for r in st.get("tasks", {}).values()):
+                await self.claude_ask(app, "development", "main")  # development reviewed clean: the admin is asked to approve the release pull request
         st["last"] = {"ts": time.time(), "score": score, "findings": [f for f in (res.get("findings") or []) if isinstance(f, dict)][:60],
                       "questions": [q for q in (res.get("questions") or []) if isinstance(q, str)][:10], "missing": (res.get("missing") or [])[:20]}
         if reason != "6 PM summary check":
@@ -1079,6 +1140,10 @@ class TeamReview:
                 await self.watch_events(app)
                 new_prs = await self.check_pull_requests(app)
                 out.append(await self.review(app, force=force or bool(new_prs), reason="pull request" if new_prs else reason))
+                if self.is_ai(app):  # Claude's project: hand the worker the next work item, and deploy when everything is on main
+                    await self.claude_drive(app)
+                    await self.claude_deploy(app)
+                    await self.claude_deploy_mail(app)  # mail the GitHub and live links once the worker has finished
             except Exception as exc:  # noqa: BLE001 - one app failing must not stop the other
                 log.warning("team review of %s failed (%s)", app, type(exc).__name__)
                 out.append({"app": app, "status": "error", "message": f"{type(exc).__name__}"})
@@ -1118,7 +1183,8 @@ class TeamReview:
             st = self._app(app)
             apps[app] = {"owner": cfg["owner"], "email": cfg["email"], "repo": cfg["repo"], "repoUrl": self.repo_url(app), "builtIn": bool(cfg.get("builtIn")),
                          "weeks": cfg.get("weeks", 4), "endDate": self._end_date(app).strftime("%Y-%m-%d"), "started": st["started"], "scores": st["scores"][-10:], "branches": len(st["heads"]),
-                         "items": st["items"], "violations": st["violations"][-5:], "busy": app in self.busy, "plan": self.plan_items(app)}
+                         "items": st["items"], "violations": st["violations"][-5:], "busy": app in self.busy, "plan": self.plan_items(app),
+                         "ai": bool(cfg.get("ai")), "approvals": [{"pr": int(k), **v} for k, v in ((st.get("claude") or {}).get("pending") or {}).items()], "deploy": (st.get("claude") or {}).get("deploy", "")}
         return {"live": self.live, "manager": MANAGER, "apps": apps,
                 "outbox": [{k: v for k, v in o.items() if k != "html"} | {"preview": o["html"][:30000]} for o in self.state["outbox"][:15]]}
 

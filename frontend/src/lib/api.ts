@@ -60,6 +60,7 @@ export interface TeamProject {
   owner: string; email: string; repo: string; repoUrl: string; builtIn: boolean; weeks: number; endDate: string; started: string; branches: number; busy: boolean;
   scores: { ts: number; score: number; areas: Record<string, number>; branch: string }[];
   items: Record<string, { id: number | null; title: string; due: string }>; violations: string[]; plan: TeamTask[];
+  ai?: boolean; deploy?: string; approvals?: { pr: number; src: string; tgt: string; title: string }[];
 }
 export interface TeamOutbox { ts: number; kind: string; app: string; subject: string; to: string[]; cc: string[]; sent: boolean; error: string; preview: string }
 export interface TeamReviewStatus { live: boolean; manager: string; apps: Record<string, TeamProject>; outbox: TeamOutbox[] }
