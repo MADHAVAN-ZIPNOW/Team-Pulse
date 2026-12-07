@@ -55,6 +55,7 @@ class ProjectBody(BaseModel):
     specText: str = ""
     weeks: int = 4
     endDate: str = ""
+    hours: float = 0
     tasks: list[TaskIn] = []
     createRepo: bool = False
     createItems: bool = False
@@ -100,7 +101,7 @@ async def add_project(body: ProjectBody, request: Request, session: Annotated[Se
     _admin(session, settings)
     t = request.app.state.team_review
     try:
-        t.add_project(body.name, body.owner, body.email, body.repo, body.specText, body.weeks, [x.model_dump() for x in body.tasks], body.endDate)
+        t.add_project(body.name, body.owner, body.email, body.repo, body.specText, body.weeks, [x.model_dump() for x in body.tasks], body.endDate, body.hours)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     name, did = body.name.strip(), []

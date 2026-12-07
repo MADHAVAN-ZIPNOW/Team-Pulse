@@ -83,3 +83,18 @@ def test_deploy_mail_has_github_and_live_links():
     assert asyncio.run(d.claude_deploy_mail("App")) == "done"
     assert "github.com/me/app" in d.sent[0][3] and "app.onrender.com" in d.sent[0][3]
     assert asyncio.run(d.claude_deploy_mail("App")) == "nothing"
+
+
+def test_hours_clock_and_job_text(tmp_path):
+    import time
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Shop", "Claude", "", "shop", "a shop", 2, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    assert 9 < t.hours_left("Shop") <= 10
+    assert asyncio.run(t.claude_clock("Shop")) == "ok"
+    t.apps["Shop"]["deadlineTs"] = time.time() + 3600      # 1 of 10 hours left
+    assert asyncio.run(t.claude_clock("Shop")) == "low" and asyncio.run(t.claude_clock("Shop")) == "low"
+    assert len([x for x in m.sent if "running low" in x[0]]) == 1
+    t.apps["Shop"]["deadlineTs"] = time.time() - 5
+    assert asyncio.run(t.claude_clock("Shop")) == "over"
+    assert t.status()["apps"]["Shop"]["hours"] == 10

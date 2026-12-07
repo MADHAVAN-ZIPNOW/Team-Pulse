@@ -70,10 +70,12 @@ class ClaudeDevMixin:
                 continue
             if cl["jobs"].get(n):  # this one is already with the worker: nothing else starts until it is merged to main
                 return {"app": app, "queued": None, "waiting_for": item["id"]}
+            left = self.hours_left(app)  # type: ignore[attr-defined]
+            clock = f"\nTime: the admin gave this project {self.apps[app].get('hours')} hours in all and {max(left, 0)} hours are left. Finish this item well inside that time; keep it small and working." if left is not None else ""
             spec = (self.apps[app].get("specText") or "")[:2500]  # type: ignore[attr-defined]
             text = (f"Work on PBI #{item['id']}: {item['title']}. Repository: {self.apps[app]['repo']} (project {PROJECT}). "  # type: ignore[attr-defined]
                     f"Acceptance: {it['acceptance']}\nCreate its sub-tasks, build it on a feature branch named feature/{item['id']}-<short-name>, and open a pull request into development.\n"
-                    f"Project spec:\n{spec}")[:3000]
+                    f"{clock}\nProject spec:\n{spec}")[:3000]
             job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse", "approved": "yes"})
             cl["jobs"][n] = job.get("id", "")
             self.save()  # type: ignore[attr-defined]
@@ -236,3 +238,26 @@ class ClaudeDevMixin:
         cl["deploy_mailed"] = True
         self.save()  # type: ignore[attr-defined]
         return job["state"]
+
+    async def claude_clock(self, app: str) -> str:
+        """Hours the admin gave Claude: one mail when 75% is used and work remains, one when the hours are over."""
+        left, total = self.hours_left(app), float(self.apps[app].get("hours") or 0)  # type: ignore[attr-defined]
+        if left is None or total <= 0 or not self.live:  # type: ignore[attr-defined]
+            return "no-clock"
+        st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
+        plan = self.plan_items(app)  # type: ignore[attr-defined]
+        done = bool(plan) and all((st.get("tasks", {}).get(str((st["items"].get(str(p["n"])) or {}).get("id"))) or {}).get("stage") == "complete" for p in plan)
+        if done:
+            return "finished"
+        flag = "over" if left <= 0 else "low" if left <= total * 0.25 else ""
+        if not flag or cl.get("clock_" + flag):
+            return flag or "ok"
+        from .team_review import MANAGER
+        todo = [str(st["items"][str(p["n"])].get("title")) for p in plan if str(p["n"]) in st["items"] and (st.get("tasks", {}).get(str(st["items"][str(p["n"])].get("id"))) or {}).get("stage") != "complete"]
+        msg = (f"<p>Claude has used all {total:g} hours given for <b>{app}</b> and is not finished.</p>" if flag == "over"
+               else f"<p>Claude has about <b>{left:g} of {total:g} hours</b> left on <b>{app}</b> and is not finished.</p>")
+        await self._deliver("approval", app, f"[TeamPulse] {app}: Claude's hours are {'over' if flag == 'over' else 'running low'}",  # type: ignore[attr-defined]
+                            msg + "<p>Not complete yet:</p><ul>" + "".join(f"<li>{t}</li>" for t in todo[:15]) + "</ul>", [MANAGER], force=True)
+        cl["clock_" + flag] = True
+        self.save()  # type: ignore[attr-defined]
+        return flag

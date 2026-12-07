@@ -104,10 +104,11 @@ class TeamReview(ClaudeDevMixin):
             if isinstance(c, dict) and c.get("email") and c.get("repo"):
                 out[name] = {"owner": c.get("owner", ""), "email": c["email"], "repo": c["repo"], "specText": c.get("specText", ""),
                              "weeks": int(c.get("weeks") or 4), "endDate": c.get("endDate") or DEADLINE, "tasks": c.get("tasks") or [], "builtIn": False,
+                             "hours": c.get("hours", 0), "deadlineTs": c.get("deadlineTs"),
                              "ai": bool(c.get("ai"))}
         return out
 
-    def add_project(self, name: str, owner: str, email: str, repo: str, spec_text: str, weeks: int = 4, tasks: list[dict[str, Any]] | None = None, end_date: str = "") -> dict[str, Any]:
+    def add_project(self, name: str, owner: str, email: str, repo: str, spec_text: str, weeks: int = 4, tasks: list[dict[str, Any]] | None = None, end_date: str = "", hours: float = 0) -> dict[str, Any]:
         name = re.sub(r"\s+", " ", name).strip()[:60]
         ai = owner.strip().lower() == "claude"  # "Claude" is the default person: the Automation worker builds it, TeamPulse reviews it
         if ai and "@" not in email:
@@ -119,6 +120,10 @@ class TeamReview(ClaudeDevMixin):
         self.state["projects"][name] = {"owner": owner.strip()[:80], "email": email.strip().lower()[:120], "repo": repo.strip()[:100], "specText": spec_text[:60000],
                                         "weeks": max(1, min(int(weeks or 4), 26)), "endDate": self._valid_date(end_date) or (self._now().date() + timedelta(days=7 * max(1, min(int(weeks or 4), 26)))).strftime("%Y-%m-%d"), "tasks": clean}
         self.state["projects"][name]["ai"] = ai
+        if ai and float(hours or 0) > 0:  # Claude works by hours: it must be finished before they run out
+            h = max(1.0, min(float(hours), 2000.0))
+            end = time.time() + h * 3600
+            self.state["projects"][name].update({"hours": h, "deadlineTs": end, "endDate": datetime.fromtimestamp(end, self.tz).strftime("%Y-%m-%d")})
         self.apps = self._projects()
         self.save()
         return self.apps[name]
@@ -230,6 +235,15 @@ class TeamReview(ClaudeDevMixin):
         parts = [x for x in parts if len(x) > 3][:6]
         return [*parts, "Tests and README for this item"]
 
+    def _sub_hours(self, app: str, subs: int) -> float | None:
+        """The hours the admin gave Claude, shared over the tasks and their sub-tasks (so the work items show an estimate)."""
+        total, n = float(self.apps[app].get("hours") or 0), max(1, len(self.apps[app].get("tasks") or []) or len(ITEMS))
+        return round(total / n / max(1, subs), 2) if total > 0 else None
+
+    def hours_left(self, app: str) -> float | None:
+        end = self.apps[app].get("deadlineTs")
+        return round((float(end) - time.time()) / 3600, 1) if end else None
+
     async def _claude_subtasks(self, app: str, pbi: int | None, it: dict[str, Any]) -> list[dict[str, Any]]:
         if not pbi:
             return []
@@ -237,7 +251,7 @@ class TeamReview(ClaudeDevMixin):
         for t in self._sub_titles(it):
             try:
                 r = await self.client.create_work_item(ORG, PROJECT, "Task", t[:200], description=f"Part of {it['title']}. Built by Claude (the Automation worker); reviewed by TeamPulse.",
-                                                       parent_id=pbi, tags=f"TeamPulse;{app};Claude")
+                                                       parent_id=pbi, tags=f"TeamPulse;{app};Claude", hours=self._sub_hours(app, len(self._sub_titles(it))))
             except Exception as exc:  # noqa: BLE001
                 log.warning("sub-task for %s could not be created (%s)", app, type(exc).__name__)
                 break
@@ -1143,6 +1157,7 @@ class TeamReview(ClaudeDevMixin):
                 if self.is_ai(app):  # Claude's project: hand the worker the next work item, and deploy when everything is on main
                     await self.claude_drive(app)
                     await self.claude_deploy(app)
+                    await self.claude_clock(app)  # warns the admin when Claude's hours run low or out
                     await self.claude_deploy_mail(app)  # mail the GitHub and live links once the worker has finished
             except Exception as exc:  # noqa: BLE001 - one app failing must not stop the other
                 log.warning("team review of %s failed (%s)", app, type(exc).__name__)
@@ -1184,7 +1199,7 @@ class TeamReview(ClaudeDevMixin):
             apps[app] = {"owner": cfg["owner"], "email": cfg["email"], "repo": cfg["repo"], "repoUrl": self.repo_url(app), "builtIn": bool(cfg.get("builtIn")),
                          "weeks": cfg.get("weeks", 4), "endDate": self._end_date(app).strftime("%Y-%m-%d"), "started": st["started"], "scores": st["scores"][-10:], "branches": len(st["heads"]),
                          "items": st["items"], "violations": st["violations"][-5:], "busy": app in self.busy, "plan": self.plan_items(app),
-                         "ai": bool(cfg.get("ai")), "approvals": [{"pr": int(k), **v} for k, v in ((st.get("claude") or {}).get("pending") or {}).items()], "deploy": (st.get("claude") or {}).get("deploy", "")}
+                         "ai": bool(cfg.get("ai")), "hours": cfg.get("hours", 0), "hoursLeft": self.hours_left(app), "approvals": [{"pr": int(k), **v} for k, v in ((st.get("claude") or {}).get("pending") or {}).items()], "deploy": (st.get("claude") or {}).get("deploy", "")}
         return {"live": self.live, "manager": MANAGER, "apps": apps,
                 "outbox": [{k: v for k, v in o.items() if k != "html"} | {"preview": o["html"][:30000]} for o in self.state["outbox"][:15]]}
 

@@ -52,6 +52,8 @@ function AddForm({ onClose, onDone }: { onClose: () => void; onDone: (msg: strin
         <label className="text-[12px]">Tasks, one per line: <i>week | title | done when</i> (empty = the standard 8 tasks)
           <textarea className={`${inp} h-[110px]`} value={tasks} onChange={(e) => setTasks(e.target.value)} placeholder={"1 | Project setup | CI runs lint and tests\n2 | Database schema | matches the spec"} /></label>
         <div className="flex flex-col gap-2 text-[12px]">
+          {f.owner.trim().toLowerCase() === "claude" && (
+            <label>Hours for Claude (it works inside this time; no end date needed)<input type="number" min={1} className={inp} value={f.hours ?? ""} placeholder="e.g. 10" onChange={(e) => setF({ ...f, hours: Number(e.target.value) })} /></label>)}
           <label>Final end date<input type="date" className={inp} value={f.endDate} onChange={(e) => setF({ ...f, endDate: e.target.value })} /></label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={f.createRepo} onChange={(e) => setF({ ...f, createRepo: e.target.checked })} />Create the empty repo in Azure DevOps</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={f.createItems} onChange={(e) => setF({ ...f, createItems: e.target.checked })} />Create the tasks in Azure Boards, assigned to them</label>
@@ -60,7 +62,7 @@ function AddForm({ onClose, onDone }: { onClose: () => void; onDone: (msg: strin
           {err && <div className="rounded bg-[#fde7e9] p-2 text-[#a4262c]">{err}</div>}
         </div>
         <div className="col-span-2 flex justify-end gap-2"><button className={btn} onClick={onClose}>Cancel</button>
-          <button className={primary} disabled={busy || !f.name || !f.owner || (!f.email && f.owner.trim().toLowerCase() !== "claude") || !f.endDate} onClick={submit}>{busy ? "Adding…" : "Add and start watching"}</button></div>
+          <button className={primary} disabled={busy || !f.name || !f.owner || (!f.email && f.owner.trim().toLowerCase() !== "claude") || (!f.endDate && !(f.owner.trim().toLowerCase() === "claude" && (f.hours ?? 0) > 0))} onClick={submit}>{busy ? "Adding…" : "Add and start watching"}</button></div>
       </div>
     </div>
   );
@@ -138,6 +140,7 @@ export function TeamReviewPage() {
                         <span>TeamPulse reviewed Claude's pull request <b>!{a.pr}</b> ({a.src} → {a.tgt}) and it is clean. Approve and merge it?</span>
                         <button className={btn} disabled={busy} onClick={() => act("Approve", () => api.teamPost(`projects/${encodeURIComponent(name)}/approve/${a.pr}`, {}))}>Yes, approve</button>
                       </div>))}
+                    {p.ai && p.hours ? <div className="mt-1 text-[12px] text-[#605e5c]">Claude's hours: <b>{p.hoursLeft != null && p.hoursLeft > 0 ? `${p.hoursLeft} of ${p.hours} h left` : `${p.hours} h used up`}</b></div> : null}
                     {p.ai && p.deploy && <div className="mt-1 text-[12px] text-[#107c10]">Deploy to Render started by the worker (job {p.deploy}).</div>}
                     {p.violations.length > 0 && <div className="mt-1 text-[12px] text-[#a4262c]">⚠ {p.violations[p.violations.length - 1]}</div>}
                   </div>

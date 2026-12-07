@@ -60,11 +60,11 @@ export interface TeamProject {
   owner: string; email: string; repo: string; repoUrl: string; builtIn: boolean; weeks: number; endDate: string; started: string; branches: number; busy: boolean;
   scores: { ts: number; score: number; areas: Record<string, number>; branch: string }[];
   items: Record<string, { id: number | null; title: string; due: string }>; violations: string[]; plan: TeamTask[];
-  ai?: boolean; deploy?: string; approvals?: { pr: number; src: string; tgt: string; title: string }[];
+  ai?: boolean; hours?: number; hoursLeft?: number | null; deploy?: string; approvals?: { pr: number; src: string; tgt: string; title: string }[];
 }
 export interface TeamOutbox { ts: number; kind: string; app: string; subject: string; to: string[]; cc: string[]; sent: boolean; error: string; preview: string }
 export interface TeamReviewStatus { live: boolean; manager: string; apps: Record<string, TeamProject>; outbox: TeamOutbox[] }
-export interface TeamProjectIn { name: string; owner: string; email: string; repo: string; specText: string; weeks: number; endDate: string; tasks: { title: string; week: number; criteria: string }[]; createRepo: boolean; createItems: boolean; mailTasks: boolean }
+export interface TeamProjectIn { hours?: number; name: string; owner: string; email: string; repo: string; specText: string; weeks: number; endDate: string; tasks: { title: string; week: number; criteria: string }[]; createRepo: boolean; createItems: boolean; mailTasks: boolean }
 
 export interface ClaudeDashboard {
   range: string; totals: ClaudeTotals; previous: ClaudeTotals; active: string | null; since: number
