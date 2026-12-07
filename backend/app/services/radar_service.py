@@ -58,16 +58,19 @@ KEY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-(morning|afternoon|night)$")
 # Set RADAR_INDIA_ONLY=0 to bring back the old mix (technology + world).
 INDIA_ONLY = os.getenv("RADAR_INDIA_ONLY", "1").strip().lower() not in ("0", "false", "no", "off")
 INDIA_RULE = (
-    "REGION RULE (strict, set by the team): ONLY real problems in INDIA. At least 6 of the cards must be in TAMIL NADU (use districts and towns: Chennai, "
-    "Coimbatore, Madurai, Tiruchirappalli, Salem, Tirunelveli, Erode, Vellore, Thanjavur, Kanyakumari, Tiruppur, Cuddalore, Nagapattinam, Dindigul, "
-    "Theni, Krishnagiri and so on) and the rest from OTHER INDIAN STATES (Kerala, Karnataka, Andhra Pradesh, Telangana, Maharashtra, Uttar Pradesh, "
-    "Bihar, West Bengal, Gujarat, Rajasthan, Assam, Odisha and so on). Do NOT use any other country. Search Indian sources first: The Hindu, Times of India, "
-    "Dinamalar, Dinamani, Dina Thanthi, Daily Thanthi, Puthiya Thalaimurai, News18 Tamil, Polimer, India Today, NDTV, Hindustan Times, The New Indian Express, "
-    "district pages, and the public posts of local people. Search in Tamil (for example \"உணவு விஷம்\", \"தீ விபத்து\", \"வெள்ளம்\", \"மோசடி\", "
-    "\"சாலை விபத்து\") and in Hindi too. Prefer the last 3 days, then the last 7. Cover MANY kinds of problem: farmers and crops, "
-    "animals, food and water poisoning, fires, floods and rain damage, road and rail accidents, factory accidents, scams that cheat poor people, "
-    "hospital and medicine problems, power and water cuts, school and student problems, crime and safety of women, heat, pollution, lost children, "
-    "fishermen and sea safety, and so on. At most 2 cards of the same type.\n"
+    "REGION AND VARIETY RULE (strict, set by the team): the report covers TAMIL NADU, the rest of INDIA and the WHOLE WORLD. About half of the cards "
+    "(at least 5) must be in India, and at least 3 of those in TAMIL NADU (districts and towns such as Chennai, Coimbatore, Madurai, Tiruchirappalli, Salem, "
+    "Tirunelveli, Erode, Vellore, Thanjavur, Kanyakumari, Tiruppur, Cuddalore). The other cards must come from at least 5 DIFFERENT countries on several "
+    "continents (Asia, Africa, Europe, the Americas, Australia). Search Indian sources (The Hindu, Dinamalar, Dina Thanthi, News18 Tamil, NDTV, Times of India, "
+    "The New Indian Express) in Tamil, Hindi and English, and for the world use BBC, Reuters, Al Jazeera, local newspapers and public posts in each place's language. "
+    "Prefer the last 3 days, then the last 7.
+"
+    "UPLOADED EXAMPLES ARE ONLY INSPIRATION: whatever picture or note the team uploaded shows the SPIRIT (ordinary people hurt by a problem an app could help). "
+    "Do NOT search only for that incident or its look-alikes. At least 2/3 of the cards must be DIFFERENT real kinds of problem that no upload mentions: farmers and "
+    "animals, food and water poisoning, fires, floods, landslides, storms and heat, road, rail, boat and air accidents, factory and mine accidents, scams that "
+    "cheat poor people, hospital and medicine problems, power and water cuts, school and student problems, crime and safety of women and children, "
+    "pollution, lost people, fishermen and sea safety, delivery and gig workers, and more. At most 2 cards of the same type.
+"
 )
 
 
@@ -449,7 +452,7 @@ class RadarService:
                 "\nIMPORTANT, THIS OVERRIDES EVERYTHING BELOW ABOUT TECHNOLOGY: this report is ONLY about real-world problems that hurt real people in "
                 "TAMIL NADU and the rest of INDIA, taken from news and public posts. Do NOT include any technology, software, cloud, security-bug or developer "
                 "problem (no Next.js, Android, TypeScript, CVE, outage-of-a-website items), do not use the technology domains, and ignore the technology "
-                "mission and search ideas below. Every card is a real incident in India with the people hurt and a buildable app idea.\n" + INDIA_RULE
+                "mission and search ideas below. Every card is a real incident with the people hurt and a buildable app idea.\n" + INDIA_RULE
             )
         if not (self.control and self.control.kinds()):
             return ""
@@ -463,8 +466,8 @@ class RadarService:
 
     def count_rule(self) -> str:
         if INDIA_ONLY:
-            return ("10-14 real-world problems, ALL in India, at least 6 of them in Tamil Nadu, at least 5 different kinds of incident, every one with the people "
-                    "hurt, the place (district and state) and an app idea, one of them the \"On this day\" card about India, and NO technology problems at all")
+            return ("10-14 real-world problems: about half in India (at least 3 in Tamil Nadu), the rest in at least 5 other countries, at least 6 different kinds of incident, "
+                    "every one with the people hurt, the place and an app idea, one of them the \"On this day\" card, and NO technology problems at all")
         if self.control and self.control.kinds():
             return ("8-14 real-world problems in the spirit of the team's examples but from MANY DIFFERENT areas (at most 2 cards of the same type of incident, at least 6 "
                     "different areas, at least 5 different countries, every one with the people hurt and an app idea, one of them the \"On this day\" card), and NO "
@@ -476,15 +479,6 @@ class RadarService:
         text = self._custom_block()
         if not INDIA_ONLY:
             return text
-        for old, new in (
-            ("anywhere in the world", "in India"),
-            ("Spread them over different countries and different kinds of harm", "Spread them over Tamil Nadu, other Indian states and different kinds of harm"),
-            ("at least 5 different countries", "at least 4 different Indian states"),
-            ("Search the WHOLE WORLD (India, the rest of Asia, Africa, Europe, the Americas, Australia).", "Search INDIA only, Tamil Nadu first."),
-            ("a major human-made or natural tragedy that happened on", "a major human-made or natural tragedy IN INDIA (Tamil Nadu if one exists) that happened on"),
-            ("(for example Tamil for Tamil Nadu, Hindi, Spanish, French, Arabic)", "(Tamil for Tamil Nadu, Hindi and other Indian languages)"),
-        ):
-            text = text.replace(old, new)
         return text + INDIA_RULE
 
     def _custom_block(self) -> str:
