@@ -111,3 +111,22 @@ def test_a_statement_understood_as_a_checklist_update_goes_to_the_checklist(monk
     session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="o"), claude_source="own", claude_token=None)
     out = asyncio.run(chat_routes.ask(AskRequest(organization="o", question="dosecircle logo is ready now", source="checklist"), request, None, get_settings(), session))
     assert out.answer == "ok" and seen["note"] == "dosecircle logo is ready now"
+
+
+def test_a_sheet_question_is_answered_without_starting_the_azure_assistant(monkeypatch):
+    from app.routes import chat_routes
+    from app.schemas.ask import AskRequest
+    got = {}
+    async def quick(service, settings, body, context_text, token):
+        got["ctx"] = context_text
+        return "VisitCircle is similar."
+    monkeypatch.setattr(chat_routes, "_quick_answer", quick)
+    monkeypatch.setattr(chat_routes, "build_azure_server", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Azure assistant must not start")))
+    class Sheets(FakeSheets):
+        async def context(self, q):
+            return "Idea | Owner"
+    state = SimpleNamespace(claude=FakeClaude("{}"), claude_usage=SimpleNamespace(active=None), team_review=None, sheets=Sheets(), auto=None)
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="o"), claude_source="own", claude_token="t")
+    out = asyncio.run(chat_routes.ask(AskRequest(organization="o", question="ideas similar to DoseCircle", source="sheet"), request, None, get_settings(), session))
+    assert out.answer == "VisitCircle is similar."

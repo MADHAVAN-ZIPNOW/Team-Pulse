@@ -54,15 +54,15 @@ Products (columns) already in the sheet: {products}
 The person wrote:
 \"\"\"{note}\"\"\"
 
-Work out what they want. Answer ONE JSON object:
+The person gives VALUES for the checklist; each value is written into that product's cell for that item. Work out which items the note gives a value for. Answer ONE JSON object:
 {{"add_products": ["<new product name>", ...],
-  "updates": [{{"product": "<product name>", "item": <item number>, "status": "Done|In Progress|Not Started|N/A"}}, ...]}}
+  "updates": [{{"product": "<product name>", "item": <item number>, "value": "<what goes in the cell>"}}, ...]}}
 Rules:
-- "add_products": any product the person names that is not a column in the sheet yet (for example "new product ParentCare", or "DoseCircle logo is done" when there is no DoseCircle column yet). Never add a person, a tool or a company as a product. Keep the spelling they used; fix an obvious typo of an existing product instead of adding a duplicate.
-- "updates": one entry per item the note says something about. "done / completed / finished / ready" = Done; "working on / started / in progress" = In Progress; "not needed / skip / not applicable" = N/A; "not started / pending" = Not Started.
-- If they say a whole section is done (for example "all branding"), list every item of that section.
-- Match items by meaning, not exact words ("logo ready" = Logo designed). Use only item numbers from the list. Never invent items.
-- If the note is about one product only and names no other, use that product for every update. If the product is unclear, return no updates.
+- "value" is the content the person gave, in their own words, short and clean (a name, a tagline, a sentence, a link, a date, a price). Example: "product name is Talkwise" -> item "Product name finalized", value "Talkwise". "tagline: Speak smart" -> "Product tagline / one-line description", value "Speak smart". Do not invent or embellish.
+- If the person only says an item is finished with no content ("logo is ready", "domain bought"), the value is "Done". "working on it" -> "In Progress". "not needed / skip" -> "N/A".
+- "add_products": any product the person names that is not a column in the sheet yet (for example "new product ParentCare", or "Talkwise: product name is Talkwise" when there is no Talkwise column yet). Never add a person, a tool or a company as a product. Keep the spelling they used; fix an obvious typo of an existing product instead of adding a duplicate.
+- Match items by meaning, not exact words. Several items can come from one sentence. If a whole section is marked done (for example "all branding done"), list every item of that section with "Done". Use only item numbers from the list. Never invent items.
+- If the note is about one product only, use that product for every update. If the product is unclear and there are several, return no updates.
 """
 
 
@@ -95,7 +95,7 @@ def item_rows(vals: list[list[Any]]) -> dict[int, int]:
 
 
 def progress(values: list[list[Any]]) -> dict[str, tuple[int, int]]:
-    """product -> (done, total) over the checklist item rows (columns after the first)."""
+    """product -> (filled, total) over the checklist item rows (columns after the first)."""
     if not values or len(values[0]) < 2:
         return {}
     rows = list(item_rows(values).values())
@@ -104,7 +104,7 @@ def progress(values: list[list[Any]]) -> dict[str, tuple[int, int]]:
         name = str(values[0][c]).strip()
         if name:
             col = [str(values[r][c]).strip().lower() if c < len(values[r]) else "" for r in rows]
-            out[name] = (sum(1 for v in col if v == "done"), sum(1 for v in col if v != "n/a"))
+            out[name] = (sum(1 for v in col if v and v not in ("n/a", "not started")), sum(1 for v in col if v != "n/a"))
     return out
 
 
@@ -152,15 +152,15 @@ class Checklist(ExcelLog):
             await self._call("PATCH", f"{sheet}/range(address='A1:{last}1')/format/font", "format", {"bold": True, "color": "#FFFFFF"})
             await self._call("PATCH", f"{sheet}/range(address='A:A')/format", "format", {"columnWidth": 330})
             if width > 1:
-                await self._call("PATCH", f"{sheet}/range(address='B:{last}')/format", "format", {"columnWidth": 110, "horizontalAlignment": "Center"})
-            at = 2
-            for kind, v in LAYOUT:
-                if kind == "h":
-                    await self._call("PATCH", f"{sheet}/range(address='A{at}:{last}{at}')/format/fill", "format", {"color": "#DDEBF7"})
-                    await self._call("PATCH", f"{sheet}/range(address='A{at}:{last}{at}')/format/font", "format", {"bold": True})
-                else:
-                    await self._call("PATCH", f"{sheet}/range(address='A{at}')/format", "format", {"indentLevel": 2})
-                at += 1
+                await self._call("PATCH", f"{sheet}/range(address='B:{last}')/format", "format", {"columnWidth": 240, "wrapText": True, "verticalAlignment": "Top"})
+            n = len(LAYOUT) + 1
+            await self._call("PATCH", f"{sheet}/range(address='A2:A{n}')/format", "format", {"indentLevel": 2})  # one call for every item row
+            for at, (kind, _v) in enumerate(LAYOUT, start=2):
+                if kind == "h":  # headings: shaded band, bold, no indent
+                    band = f"{sheet}/range(address='A{at}:{last}{at}')"
+                    await self._call("PATCH", f"{band}/format/fill", "format", {"color": "#DDEBF7"})
+                    await self._call("PATCH", f"{band}/format/font", "format", {"bold": True})
+                    await self._call("PATCH", f"{sheet}/range(address='A{at}')/format", "format", {"indentLevel": 0})
         except Exception:  # noqa: BLE001
             pass
 
@@ -213,12 +213,14 @@ class Checklist(ExcelLog):
             except (TypeError, ValueError):
                 continue
             col = next((i for i, h in enumerate(header) if i >= 1 and h.lower() == str(u.get("product", "")).strip().lower()), -1)
-            status = next((s for s in STATUSES if s.lower() == str(u.get("status", "")).strip().lower()), "")
-            if col < 0 or not status or row < 0:
+            value = str(u.get("value", u.get("status", "")) or "").strip()[:400]
+            if col < 0 or not value or row < 0:
                 continue
-            new = "" if status == "Not Started" else status
-            if str(vals[row][col]).strip() != new:
-                vals[row][col] = new
+            if value.lower() == "not started":
+                value = ""
+            value = next((x for x in ("Done", "In Progress", "N/A") if x.lower() == value.lower()), value)
+            if str(vals[row][col]).strip() != value:
+                vals[row][col] = value
                 changed += 1
         if added or changed:
             await self._put(TAB, vals)
@@ -243,6 +245,6 @@ async def run(agent: Any, graph: Any, url: str, note: str) -> str:
     ups = [u for u in plan.get("updates") or [] if isinstance(u, dict)][:200]
     added, changed = await book.apply(vals, add, ups)
     prog = progress(vals)
-    lines = [f"- {p}: {d} of {t} items done" for p, (d, t) in prog.items()]
+    lines = [f"- {p}: {d} of {t} items filled" for p, (d, t) in prog.items()]
     head = ("I laid out the 'Launch Checklist' (each heading with its items under it). " if fresh else "") + (f"Added product column(s): {', '.join(added)}. " if added else "") + f"{changed} cell(s) updated."
     return head + (chr(10) + chr(10) + "Progress:" + chr(10) + chr(10).join(lines) if lines else "") + chr(10) + chr(10) + "It is in the 'Launch Checklist' tab of your Discussion Tracker Excel."
