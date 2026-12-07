@@ -40,7 +40,10 @@ def load_env() -> None:
         for line in f.read_text(encoding="utf-8").splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+                if k.strip() == "TEAMPULSE_URL":      # the file decides which server this PC works for, whatever the Windows environment says
+                    os.environ[k.strip()] = v.strip().strip('"')
+                else:
+                    os.environ.setdefault(k.strip(), v.strip().strip('"'))
 
 
 load_env()

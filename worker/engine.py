@@ -71,6 +71,13 @@ FREE_ONLY = (
 )
 RULES = RULES + FREE_ONLY
 RULES_EXISTING = RULES_EXISTING + FREE_ONLY
+RULES_PRO = (
+    "PRODUCTION LEVEL, NO LESS: this is a real product that people will use, not a demo. Build every feature in the spec completely and to a professional standard: no stubs, no placeholder or lorem ipsum text, "
+    "no fake or mock data, no TODOs, no half-built screens, nothing cut or simplified to save time. Handle loading, empty and error states, validate input, keep it secure and accessible, and make it look polished and responsive.\n"
+    "You may search the web and fetch pages whenever you need something (design references, library docs, API usage, images, icons, fonts). For pictures use only FREE-licence sources (for example Unsplash, Pexels, "
+    "Pixabay, Wikimedia Commons), download them into the project's assets folder with curl, never hotlink, and add the credits to the README. Use only free libraries and services.\n"
+    "Build for every platform the project spec names (web app, Android/iOS mobile app, APK). A Flutter project must build (flutter build apk / flutter build web) without errors before you finish.\n"
+)
 FINISH = "When finished, reply with three short lines: what you added, which existing files you had to touch and why (or 'none'), and how you checked it."
 MAX_EXISTING_EDITS = 6                      # more edited existing files than this and Claude is asked to cut them back
 MANIFESTS = {"package.json", "requirements.txt", "pyproject.toml", "pipfile", "setup.py", "setup.cfg", "go.mod", "pom.xml", "build.gradle", "composer.json", "gemfile"}
@@ -159,6 +166,7 @@ class Engine(ShipMixin):
         self._job_id = job["id"]
         self._who = str(job.get("by") or "")
         self._meta = job.get("meta") or {}
+        brain.PRO = self._meta.get("own") == "yes"      # TeamPulse's own projects: web search, downloads and Flutter builds are allowed for this job only
         try:
             self._run(job, rep)
         except Rejected as exc:
@@ -170,6 +178,8 @@ class Engine(ShipMixin):
             rep.finish(False, str(exc))
         except Exception as exc:  # noqa: BLE001
             rep.finish(False, f"Unexpected problem: {type(exc).__name__}: {str(exc)[:300]}")
+        finally:
+            brain.PRO = False
 
     def _run(self, job: dict[str, Any], rep: Reporter) -> None:
         project = (job.get("project") or "").strip() or self.cfg.project
@@ -493,7 +503,7 @@ class Engine(ShipMixin):
         self._workdir = d  # remembered so that Stop can clean up a task that was cut off half way
         self.az.set_state(pbi, COMMITTED)  # the PBI is no longer "New" once Claude works on it
         env = self.az.git_env()
-        existing_repo = not (repo.get("_created_by_claude") or project in self.owned())   # someone else's code: never disturbed
+        existing_repo = not (repo.get("_created_by_claude") or project in self.owned() or self._meta.get("own") == "yes")   # someone else's code: never disturbed
         only_some = bool((job.get("meta") or {}).get("tasks"))  # the person added just some sub-tasks to an older PBI
         part, branch, parent = 1, "", "development"
         prs: list[dict[str, Any]] = []
@@ -535,7 +545,7 @@ class Engine(ShipMixin):
             prompt = (
                 f"You are a senior engineer working in this repository on branch {branch}. Product backlog item: {goal[:1200]}\n"
                 f"Do this sub-task now: {t['title']}\n{t.get('description', '')[:1500]}\n\n"
-                + (RULES_EXISTING if existing_repo else "") + RULES + FINISH
+                + (RULES_EXISTING if existing_repo else "") + (RULES_PRO if self._meta.get("own") == "yes" else "") + RULES + FINISH
             )
             rep.event("prompt", prompt)
             self._code_run(prompt, d, rep)
@@ -609,7 +619,7 @@ class Engine(ShipMixin):
                 raise Rejected(f"You did not want the pull request, so nothing was pushed. The code stays on the local branch {branch}.")
             rep.event("step", f"Changing it as you asked: {note[:200]}")
             self._code_run(f"You are a senior engineer on branch {branch}. Product backlog item: {goal[:800]}\nThe person looked at the running result and asks for this change: {note}\n"
-                           "Make exactly this change, nothing more.\n" + (RULES_EXISTING if existing_repo else "") + RULES + FINISH, d, rep)
+                           "Make exactly this change, nothing more.\n" + (RULES_EXISTING if existing_repo else "") + (RULES_PRO if self._meta.get("own") == "yes" else "") + RULES + FINISH, d, rep)
             if existing_repo:
                 self.guard_existing(d, rep)
             sha = gitops.commit_all(d, f"Change as asked: {note[:80]}")

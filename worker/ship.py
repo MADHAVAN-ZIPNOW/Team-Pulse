@@ -80,6 +80,18 @@ class Github:
         r = _http("POST", url, self._h(), {"name": name, "private": private, "auto_init": False, "description": "Built by Claude (DTEK Automation)"})
         return {"url": r["html_url"], "clone": r["clone_url"], "full": r["full_name"]}
 
+    def release_with_file(self, full: str, tag: str, path: Path) -> str:
+        """A GitHub release (free) with one file attached, for example the Android APK. Returns the release page."""
+        rel = _http("POST", f"https://api.github.com/repos/{full}/releases", self._h(), {"tag_name": tag, "name": tag, "body": "Built by Claude (DTEK Automation)", "target_commitish": "main"})
+        req = urllib.request.Request(f"https://uploads.github.com/repos/{full}/releases/{rel['id']}/assets?name={path.name}", method="POST", data=path.read_bytes(),
+                                     headers={**self._h(), "Content-Type": "application/vnd.android.package-archive"})
+        try:
+            with urllib.request.urlopen(req, timeout=600):
+                pass
+        except (urllib.error.URLError, OSError) as exc:
+            raise ShipError(f"The APK could not be uploaded to GitHub: {exc}") from None
+        return str(rel.get("html_url", ""))
+
     def git_env(self) -> dict[str, str]:
         """Pushes with the token in a header, never in the remote URL (so it cannot end up in a config file or a message)."""
         basic = base64.b64encode(f"x-access-token:{self.token}".encode()).decode()
@@ -194,7 +206,7 @@ class ShipMixin:
         rep.event("step", f"Copied main of {repo_name} from Azure Repos")
         rec = self.state().get("_github", {}).get(name)
         if rec and rec.get("clone"):
-            repo = {"url": rec["url"], "clone": rec["clone"], "full": name}
+            repo = {"url": rec["url"], "clone": rec["clone"], "full": rec["url"].split("github.com/")[-1].strip("/")}
         elif gh.exists(name):
             owner = gh.login()
             repo = {"url": f"https://github.com/{owner}/{name}", "clone": f"https://github.com/{owner}/{name}.git", "full": f"{owner}/{name}"}
@@ -208,7 +220,28 @@ class ShipMixin:
         st.setdefault("_github", {})[name] = {**(rec or {}), "url": repo["url"], "clone": repo["clone"], "dir": str(d), "t": time.time()}
         st["_github_last"] = name
         self.save(st)
+        if (d / "pubspec.yaml").is_file():   # a Flutter project: also a signed-with-debug-key release APK for phones, attached to a GitHub release
+            self._apk(d, repo, name, gh, rep)
         self.ship_deploy(name, {"text": ""}, rep)
+
+    def _apk(self, d: Path, repo: dict[str, str], name: str, gh: Github, rep: Any) -> None:
+        import shutil as _sh
+        import subprocess
+        flutter = _sh.which("flutter") or os.getenv("FLUTTER_BIN") or "D:/flutter/bin/flutter.bat"
+        rep.event("step", "Building the Android APK (flutter build apk --release).")
+        try:
+            out = subprocess.run([flutter, "build", "apk", "--release"], cwd=str(d), capture_output=True, text=True, timeout=1500, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            rep.event("note", f"The APK was not built: {type(exc).__name__}. The web app is still deployed.")
+            return
+        apk = d / "build" / "app" / "outputs" / "flutter-apk" / "app-release.apk"
+        if out.returncode != 0 or not apk.is_file():
+            rep.event("note", "The APK did not build: " + (out.stdout + out.stderr)[-300:].strip() + " The web app is still deployed.")
+            return
+        named = apk.with_name(f"{name}.apk")
+        apk.replace(named)
+        url = gh.release_with_file(repo["full"], time.strftime("v%Y.%m.%d-%H%M"), named)
+        rep.event("step", f"Android APK published: {url}", url=url)
 
     def ship_deploy(self, target: str, job: dict[str, Any], rep: Any) -> None:
         st = self.state()

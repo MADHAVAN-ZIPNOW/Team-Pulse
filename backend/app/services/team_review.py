@@ -104,7 +104,7 @@ class TeamReview(ClaudeDevMixin):
             if isinstance(c, dict) and c.get("email") and c.get("repo"):
                 out[name] = {"owner": c.get("owner", ""), "email": c["email"], "repo": c["repo"], "specText": c.get("specText", ""),
                              "weeks": int(c.get("weeks") or 4), "endDate": c.get("endDate") or DEADLINE, "tasks": c.get("tasks") or [], "builtIn": False,
-                             "hours": c.get("hours", 0), "deadlineTs": c.get("deadlineTs"),
+                             "hours": c.get("hours", 0), "deadlineTs": c.get("deadlineTs"), "changes": c.get("changes") or [],
                              "ai": bool(c.get("ai"))}
         return out
 
@@ -191,6 +191,8 @@ class TeamReview(ClaudeDevMixin):
         cfg, start = self.apps[app], datetime.strptime(self._app(app)["started"], "%Y-%m-%d")
         out = []
         items = [(i + 1, t["title"], t["week"], t["criteria"] or "As described in the project spec.") for i, t in enumerate(cfg.get("tasks") or [])] or ITEMS
+        last = items[-1][2] if items else 1
+        items = [*items, *[(len(items) + i + 1, c["title"], last, c["criteria"]) for i, c in enumerate(cfg.get("changes") or [])]]  # change requests are more work items after the standard ones
         total = len(items)
         for n, title, week, crit in items:
             crit = crit.replace("{auth}", APP_AUTH.get(app, "Authentication as described in the project spec.")).replace("{notif}", APP_NOTIF.get(app, "Notifications as described in the project spec."))
@@ -201,6 +203,8 @@ class TeamReview(ClaudeDevMixin):
 
     async def create_items(self, app: str, force: bool = False) -> dict[str, Any]:
         """Creates the work items once per project. In test mode it only returns the plan (unless the manager asked for it: force)."""
+        if self.is_ai(app) and (self.live or force):
+            await self.tasks_from_spec(app)
         plan = self.plan_items(app)
         if not (self.live or force):
             return {"app": app, "created": False, "reason": "test mode: nothing was created", "plan": plan}
@@ -227,13 +231,65 @@ class TeamReview(ClaudeDevMixin):
             await self._claude_items_mail(app)
         return {"app": app, "created": True, "workItemType": wtype, "ids": made}
 
+    async def tasks_from_spec(self, app: str) -> int:
+        """A Claude project with a spec but no task list: the standard 8 PBIs stay (setup, database, auth, core API, UI, notifications, tests, demo), and TeamPulse
+        decides from the spec what "done" means inside each one: those lines become the sub-tasks. The person gives only the spec."""
+        cfg, st = self.apps[app], self._app(app)
+        if cfg.get("tasks") or st["items"] or len(str(cfg.get("specText") or "").strip()) < 40:
+            return 0
+        std = "\n".join(f"{n}. {t} - standard rule: {c.replace('{auth}', '').replace('{notif}', 'notifications as the spec says')[:300]}" for n, t, _w, c in ITEMS)
+        try:
+            res = await self._ask("These are the 8 standard work items of every project:\n" + std + "\n\nRead the project spec below. For EACH of the 8 items decide what has to be built for THIS spec "
+                                  "(its features, rules, database tables, API endpoints, screens and texts) and write it as 3 to 7 short, testable lines (one thing per line). If an item does not apply to this spec "
+                                  "(for example no notifications), say so in one line. Keep items 1-4 and 6-8 as named. Item 5 is the UI: decide from the spec whether it is a web app, a mobile app or both (do not assume Flutter), "
+                                  "list ONE line per screen the features need (for example the farmer entry form, the knowledge library, the weather plan) with the main fields and texts, and give it a fitting title that still contains 'UI'. "
+                                  'Answer JSON only: {"tasks": [{"n": 1, "title": "only for item 5", "criteria": "line 1\nline 2"}]}\n\nSPEC:\n' + str(cfg["specText"])[:12000])
+        except Exception as exc:  # noqa: BLE001 - the standard wording is used instead
+            log.warning("tasks from the spec for %s failed (%s)", app, type(exc).__name__)
+            return 0
+        got = {int(t["n"]): str(t.get("criteria", "")).strip() for t in (res.get("tasks") or []) if isinstance(t, dict) and str(t.get("n", "")).isdigit()}
+        names = {int(t["n"]): str(t.get("title", "")).strip() for t in (res.get("tasks") or []) if isinstance(t, dict) and str(t.get("n", "")).isdigit()}
+        tasks = [{"title": (names.get(n) or t)[:120] if n == 5 and "ui" in names.get(n, "").lower() else t, "week": w, "criteria": (got.get(n) or "")[:2000] or c} for n, t, w, c in ITEMS]
+        if not any(got.values()):
+            return 0
+        self.state["projects"][app]["tasks"] = tasks
+        self.apps = self._projects()
+        self.save()
+        return len(tasks)
+
     @staticmethod
     def _sub_titles(it: dict[str, Any]) -> list[str]:
         """The acceptance text, one sub-task per line or sentence (at most 6), plus tests and README."""
         crit = str(it["acceptance"]).split("\nSpec:")[0]
         parts = [re.sub(r"^[\-\*\d.)\s]+", "", x).strip() for x in re.split(r"\n|;|(?<=[.!?])\s+", crit)]
-        parts = [x for x in parts if len(x) > 3][:6]
+        parts = [x for x in parts if len(x) > 3][:8]
         return [*parts, "Tests and README for this item"]
+
+    async def change_request(self, app: str, text: str, hours: float = 0) -> dict[str, Any]:
+        """The admin wants something different (for example a new main UI): it is added to the spec, TeamPulse decides the PBI and its sub-tasks, the worker builds it
+        and the review judges the new code against the changed spec. Extra hours are added to Claude's time."""
+        text = re.sub(r"[ 	]+", " ", text).strip()[:4000]
+        if not (self.is_ai(app) and len(text) >= 5):
+            raise ValueError("Give the change, for example: make the main screen a dashboard with the weather first. (Only for Claude's projects.)")
+        title, crit, kind = text.splitlines()[0][:100], text, ""
+        try:
+            res = await self._ask("A project is already being built. The admin asks for this change:" + chr(10) + text + chr(10) + chr(10) + "Decide what has to be built or changed. Answer JSON only: "
+                                  '{"title": "short work item title", "kind": "UI or Backend or Other", "criteria": "3 to 7 short testable lines, one per sub-task"}' + chr(10) + chr(10) + "CURRENT SPEC:" + chr(10) + str(self.apps[app].get("specText", ""))[:8000])
+            title, crit, kind = str(res.get("title") or title)[:100], str(res.get("criteria") or crit)[:2000], str(res.get("kind") or "")
+        except Exception as exc:  # noqa: BLE001 - the admin's own words are used
+            log.warning("change request for %s: Claude could not plan it (%s)", app, type(exc).__name__)
+        pr = self.state["projects"][app]
+        pr["specText"] = (str(pr.get("specText", "")) + chr(10) + chr(10) + f"CHANGE REQUEST {self._now().strftime('%Y-%m-%d')}: " + text)[:60000]
+        kind = kind if kind in ("UI", "Backend", "Other") else ("UI" if re.search(r"ui|screen|page|design|layout|color|colour|image|button|theme", text, re.I) else "Backend" if re.search(r"api|database|db|endpoint|server|auth|backend", text, re.I) else "Other")
+        pr["changes"] = [*(pr.get("changes") or []), {"title": f"Change: {title}", "criteria": crit, "kind": kind, "text": text[:600], "ts": time.time(), "hours": float(hours or 0)}]
+        if float(hours or 0) > 0:
+            pr["hours"] = float(pr.get("hours") or 0) + float(hours)
+            pr["deadlineTs"] = max(float(pr.get("deadlineTs") or 0), time.time()) + float(hours) * 3600
+        cl = self._cl(app)
+        cl["deploy"], cl["deploy_mailed"] = "", False  # the changed app is copied and deployed again when it is done
+        self.apps = self._projects()
+        self.save()
+        return await self.create_items(app, force=True)
 
     def _sub_hours(self, app: str, subs: int) -> float | None:
         """The hours the admin gave Claude, shared over the tasks and their sub-tasks (so the work items show an estimate)."""
@@ -685,7 +741,9 @@ class TeamReview(ClaudeDevMixin):
             '"right":["what was done right"],"missing":["missing against this week\'s target"],"quality":{"strengths":[""],"weaknesses":[""],"habit":"one improvement habit for next week"},'
             '"taskStatus":"DONE|NOT DONE","taskDone":["what the developer has actually built for this task, concrete"],"taskRemaining":["what this task still needs, as requirements"],"followUp":[{"instruction":"from the previous email","state":"DONE|PARTLY DONE|NOT DONE","verdict":"RIGHT|WRONG","reason":""}],"questions":["anything unclear for the manager"]}\n'
             "Each area score is 0 up to its maximum (specMatch 25, dbApi 20, ui 15, quality 15, tests 10, security 10, git 5). "
-            "Only judge what is in the files and commits above. Anything not yet due by the timeline is NOT DUE, never MISSING. Do not invent requirements.")
+            "Only judge what is in the files and commits above. Anything not yet due by the timeline is NOT DUE, never MISSING. Do not invent requirements."
+            + (" PRODUCTION STANDARD (this project is built by Claude): a stub, placeholder or lorem ipsum text, fake or mock data, a TODO, a half-built or missing screen, a feature simplified or cut compared "
+               "with the spec, a missing loading/empty/error state, or a platform the spec names (web, Android APK, mobile) that does not build is a MISSING finding with severity High." if self.is_ai(app) else ""))
 
     async def _ask(self, prompt: str) -> dict[str, Any]:
         from claude_agent_sdk import ClaudeAgentOptions
@@ -1199,7 +1257,7 @@ class TeamReview(ClaudeDevMixin):
             apps[app] = {"owner": cfg["owner"], "email": cfg["email"], "repo": cfg["repo"], "repoUrl": self.repo_url(app), "builtIn": bool(cfg.get("builtIn")),
                          "weeks": cfg.get("weeks", 4), "endDate": self._end_date(app).strftime("%Y-%m-%d"), "started": st["started"], "scores": st["scores"][-10:], "branches": len(st["heads"]),
                          "items": st["items"], "violations": st["violations"][-5:], "busy": app in self.busy, "plan": self.plan_items(app),
-                         "ai": bool(cfg.get("ai")), "hours": cfg.get("hours", 0), "hoursLeft": self.hours_left(app), "approvals": [{"pr": int(k), **v} for k, v in ((st.get("claude") or {}).get("pending") or {}).items()], "deploy": (st.get("claude") or {}).get("deploy", "")}
+                         "ai": bool(cfg.get("ai")), "changes": [{"kind": c.get("kind", "Other"), "title": c.get("title", ""), "text": c.get("text", ""), "ts": c.get("ts", 0), "hours": c.get("hours", 0)} for c in (cfg.get("changes") or [])], "hours": cfg.get("hours", 0), "hoursLeft": self.hours_left(app), "approvals": [{"pr": int(k), **v} for k, v in ((st.get("claude") or {}).get("pending") or {}).items()], "deploy": (st.get("claude") or {}).get("deploy", "")}
         return {"live": self.live, "manager": MANAGER, "apps": apps,
                 "outbox": [{k: v for k, v in o.items() if k != "html"} | {"preview": o["html"][:30000]} for o in self.state["outbox"][:15]]}
 

@@ -76,7 +76,7 @@ class ClaudeDevMixin:
             text = (f"Work on PBI #{item['id']}: {item['title']}. Repository: {self.apps[app]['repo']} (project {PROJECT}). "  # type: ignore[attr-defined]
                     f"Acceptance: {it['acceptance']}\nCreate its sub-tasks, build it on a feature branch named feature/{item['id']}-<short-name>, and open a pull request into development.\n"
                     f"{clock}\nProject spec:\n{spec}")[:3000]
-            job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse", "approved": "yes"})
+            job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse", "approved": "yes"})
             cl["jobs"][n] = job.get("id", "")
             self.save()  # type: ignore[attr-defined]
             return {"app": app, "queued": item["id"], "job": job.get("id")}
@@ -131,7 +131,7 @@ class ClaudeDevMixin:
             return
         cl = self._cl(app)
         job = await self.jobs.create("pbi", f"Fix the TeamPulse sub-tasks {', '.join(new)} of PBI #{task['id']} on the branch {branch_name(branch)} of {self.apps[app]['repo']} (project {PROJECT}), then update its pull request into development.",
-                                     PROJECT, self._by(), {"pbi": str(task["id"]), "tasks": ",".join(new), "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{task['id']}:fix:{new[0]}", "approved": "yes"})
+                                     PROJECT, self._by(), {"pbi": str(task["id"]), "tasks": ",".join(new), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{task['id']}:fix:{new[0]}", "approved": "yes"})
         cl.setdefault("fixes", []).append(job.get("id", ""))
         self.save()  # type: ignore[attr-defined]
 
@@ -221,7 +221,8 @@ class ClaudeDevMixin:
         if job.get("state") not in ("done", "failed"):
             return "running"
         urls = [str((e.get("meta") or {}).get("url", "")) for e in job.get("events", []) if (e.get("meta") or {}).get("url")]
-        git = next((u for u in urls if "github.com" in u), "")
+        apk = next((u for u in urls if "/releases" in u), "")
+        git = next((u for u in urls if "github.com" in u and "/releases" not in u), "")
         live = next((u for u in reversed(urls) if "github.com" not in u), "")
         last = next((e.get("text", "") for e in reversed(job.get("events", [])) if e.get("kind") in ("done", "error")), "")
         import html as _h
@@ -229,7 +230,7 @@ class ClaudeDevMixin:
         link = lambda u: f'<a href="{_h.escape(u)}">{_h.escape(u)}</a>'  # noqa: E731
         if job["state"] == "done":
             body = (f"<p>Claude's work on <b>{_h.escape(app)}</b> is merged, copied to GitHub and deployed on Render (free plan).</p>"
-                    + (f"<p>GitHub: {link(git)}</p>" if git else "") + (f"<p>Live app: {link(live)}</p>" if live else "") + f"<p>{_h.escape(last)}</p>")
+                    + (f"<p>GitHub: {link(git)}</p>" if git else "") + (f"<p>Live app: {link(live)}</p>" if live else "") + (f"<p>Android APK (download on the phone): {link(apk)}</p>" if apk else "") + f"<p>{_h.escape(last)}</p>")
             subject = f"[TeamPulse] {app}: deployed"
         else:
             body = f"<p>Copying <b>{_h.escape(app)}</b> to GitHub and deploying it did not work.</p><p>{_h.escape(last)}</p>" + (f"<p>GitHub: {link(git)}</p>" if git else "")

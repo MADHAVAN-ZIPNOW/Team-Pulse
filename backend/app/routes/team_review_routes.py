@@ -135,6 +135,25 @@ async def approve_pr(name: str, pr: int, request: Request, session: Annotated[Se
     return {"ok": True, "result": r}
 
 
+class ChangeBody(BaseModel):
+    text: str
+    hours: float = 0
+
+
+@router.post("/projects/{name}/change", dependencies=[Depends(require_same_origin)])
+async def change_request(name: str, body: ChangeBody, request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict:
+    """A different main UI, a new feature: TeamPulse adds it to the spec, makes the PBI and sub-tasks, and the worker builds it."""
+    _admin(session, settings)
+    t = request.app.state.team_review
+    if name not in t.apps:
+        raise HTTPException(status_code=404, detail="No such project.")
+    try:
+        r = await t.change_request(name, body.text, body.hours)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, "created": r.get("ids", [])}
+
+
 @router.delete("/projects/{name}", dependencies=[Depends(require_same_origin)])
 async def remove_project(name: str, request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict:
     _admin(session, settings)

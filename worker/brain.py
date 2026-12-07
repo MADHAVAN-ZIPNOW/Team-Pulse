@@ -19,6 +19,12 @@ NEVER = ["Bash(git push:*)", "Bash(git commit:*)", "Bash(git checkout:*)", "Bash
          "Bash(rm -rf:*)", "Bash(az:*)", "WebFetch", "WebSearch"]
 
 
+# Production mode: the project belongs to TeamPulse's Claude developer (TeamPulse says so in the job). Claude may then search the web (images, docs, libraries),
+# download free-licence assets, and build Flutter / Android apps. It is switched on only for the length of that job.
+PRO = False
+PRO_TOOLS = ["WebSearch", "WebFetch", "Bash(flutter:*)", "Bash(dart:*)", "Bash(curl:*)", "Bash(cp:*)", "Bash(mv:*)", "Bash(cd:*)"]
+
+
 class BrainError(Exception):
     pass
 
@@ -80,7 +86,8 @@ def _ask(prompt: str, cwd: str | None, code: bool, stop: Callable[[], bool] | No
     if MODEL:
         cmd += ["--model", MODEL]
     if code:
-        cmd += ["--permission-mode", "acceptEdits", "--allowedTools", *CODE_TOOLS, "--disallowedTools", *NEVER]
+        never = [x for x in NEVER if not (PRO and x in ("WebFetch", "WebSearch"))]
+        cmd += ["--permission-mode", "acceptEdits", "--allowedTools", *CODE_TOOLS, *(PRO_TOOLS if PRO else []), "--disallowedTools", *never]
     else:
         cmd += ["--permission-mode", "plan"]
     work = cwd or tempfile.mkdtemp(prefix="tp-plan-")

@@ -8,6 +8,7 @@ import { api, type TeamOutbox, type TeamProject, type TeamProjectIn, type TeamRe
 const GREEN = "#107c10", AMBER = "#b87a00", RED = "#d13438", GREY = "#605e5c";
 const dt = (t: number) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const btn = "rounded-md border border-[#c8c6c4] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#323130] hover:bg-[#f3f2f1] disabled:opacity-40";
+const inp = "w-full rounded border border-[#c8c6c4] px-2 py-1.5 text-[13px]";
 const primary = "rounded-md bg-[#0078d4] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#106ebe] disabled:opacity-40";
 const scoreColor = (n: number | undefined) => (n == null ? GREY : n >= 80 ? GREEN : n >= 60 ? AMBER : RED);
 
@@ -28,7 +29,6 @@ function AddForm({ onClose, onDone }: { onClose: () => void; onDone: (msg: strin
   const [tasks, setTasks] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const inp = "w-full rounded border border-[#c8c6c4] px-2 py-1.5 text-[13px]";
   const submit = async () => {
     setBusy(true); setErr("");
     // one task per line:  week | title | done when
@@ -73,6 +73,8 @@ export function TeamReviewPage() {
   const [sel, setSel] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [chg, setChg] = useState("");
+  const [chgHours, setChgHours] = useState("");
   const [adding, setAdding] = useState(false);
   const [taskPage, setTaskPage] = useState(0);
   const [mailPage, setMailPage] = useState(0);
@@ -141,6 +143,20 @@ export function TeamReviewPage() {
                         <button className={btn} disabled={busy} onClick={() => act("Approve", () => api.teamPost(`projects/${encodeURIComponent(name)}/approve/${a.pr}`, {}))}>Yes, approve</button>
                       </div>))}
                     {p.ai && p.hours ? <div className="mt-1 text-[12px] text-[#605e5c]">Claude's hours: <b>{p.hoursLeft != null && p.hoursLeft > 0 ? `${p.hoursLeft} of ${p.hours} h left` : `${p.hours} h used up`}</b></div> : null}
+                    {p.ai && (
+                      <details className="mt-2 text-[13px]">
+                        <summary className="cursor-pointer text-[#0078d4]">Change requests ({(p.changes ?? []).length}: UI {(p.changes ?? []).filter((c) => c.kind === "UI").length}, backend {(p.changes ?? []).filter((c) => c.kind === "Backend").length}, other {(p.changes ?? []).filter((c) => c.kind === "Other").length}) - send as many as you like</summary>
+                        <ol className="mt-1 max-w-[640px] list-decimal pl-5 text-[12px] text-[#605e5c]">
+                          {(p.changes ?? []).map((c, i) => <li key={i}><b>{c.kind}</b> · {dt(c.ts)} · {c.text.slice(0, 120)}</li>)}
+                        </ol>
+                        <div className="mt-1 grid max-w-[640px] gap-2">
+                          <textarea className={`${inp} h-[80px]`} value={chg} onChange={(e) => setChg(e.target.value)} placeholder="e.g. Make the main screen a dashboard: weather first, then my crops." />
+                          <div className="flex items-center gap-2">
+                            <input type="number" min={0} className={`${inp} !w-[90px]`} value={chgHours} onChange={(e) => setChgHours(e.target.value)} placeholder="+ hours" />
+                            <button className={btn} disabled={busy || chg.trim().length < 5} onClick={() => act("Change request", async () => { await api.teamPost(`projects/${encodeURIComponent(name)}/change`, { text: chg, hours: Number(chgHours) || 0 }); setChg(""); setChgHours(""); })}>Send to Claude</button>
+                          </div>
+                        </div>
+                      </details>)}
                     {p.ai && p.deploy && <div className="mt-1 text-[12px] text-[#107c10]">Deploy to Render started by the worker (job {p.deploy}).</div>}
                     {p.violations.length > 0 && <div className="mt-1 text-[12px] text-[#a4262c]">⚠ {p.violations[p.violations.length - 1]}</div>}
                   </div>

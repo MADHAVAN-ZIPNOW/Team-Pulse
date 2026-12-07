@@ -98,3 +98,56 @@ def test_hours_clock_and_job_text(tmp_path):
     t.apps["Shop"]["deadlineTs"] = time.time() - 5
     assert asyncio.run(t.claude_clock("Shop")) == "over"
     assert t.status()["apps"]["Shop"]["hours"] == 10
+
+
+def test_standard_8_pbis_with_subtasks_decided_from_the_spec(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops, share natural farming knowledge and plan by weather.", 4, [], "", 10)
+
+    async def fake(prompt):
+        assert "farmers" in prompt and "Project setup" in prompt
+        return {"tasks": [{"n": 4, "criteria": "Crop entry endpoint.\nLand size endpoint.\nNatural methods endpoint."}, {"n": 5, "title": "Web UI screens: farmer entry, knowledge library", "criteria": "Farmer entry form.\nKnowledge library page."}, {"n": 2, "criteria": "farms table.\ncrops table."}]}
+    t._ask = fake
+    res = asyncio.run(t.create_items("Farm", force=True))
+    pbis = [x[1] for x in t.client.created if x[0] != "Task"]
+    assert res["created"] and len(pbis) == 8 and "Project setup" in pbis[0]
+    subs = [x[1] for x in t.client.created if x[0] == "Task"]
+    assert "Farmer entry form." in subs and any("Web UI screens" in x for x in pbis) and "Crop entry endpoint." in subs and "farms table." in subs
+
+
+def test_change_request_adds_a_pbi_and_subtasks_and_hours(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops.", 4, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+    before = len(t.client.created)
+
+    async def fake(prompt):
+        assert "dashboard" in prompt
+        return {"title": "Dashboard main screen", "criteria": "Weather card first.\nCrop list below."}
+    t._ask = fake
+    asyncio.run(t.change_request("Farm", "Make the main screen a dashboard with weather first", 4))
+    new = t.client.created[before:]
+    assert [x[1] for x in new if x[0] != "Task"] == ["[Farm] 2. Change: Dashboard main screen"]
+    assert [x[1] for x in new if x[0] == "Task"][:2] == ["Weather card first.", "Crop list below."]
+    assert "CHANGE REQUEST" in t.apps["Farm"]["specText"] and t.apps["Farm"]["hours"] == 14
+
+
+def test_change_history_counts_ui_and_backend_and_jobs_are_production(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops.", 4, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+
+    async def fake(prompt):
+        return {"title": "x", "criteria": "One thing.", "kind": "UI" if "screen" in prompt.split("CURRENT SPEC")[0] else "Backend"}
+    t._ask = fake
+    asyncio.run(t.change_request("Farm", "New main screen with weather", 0))
+    asyncio.run(t.change_request("Farm", "Add an endpoint for crop prices", 0))
+    asyncio.run(t.change_request("Farm", "Another screen layout", 0))
+    kinds = [c["kind"] for c in t.status()["apps"]["Farm"]["changes"]]
+    assert kinds == ["UI", "Backend", "UI"]
+    t.jobs = Jobs()
+    asyncio.run(t.claude_drive("Farm"))
+    assert t.jobs.made[0][2]["own"] == "yes"
