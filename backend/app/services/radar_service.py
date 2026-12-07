@@ -63,14 +63,12 @@ INDIA_RULE = (
     "Tirunelveli, Erode, Vellore, Thanjavur, Kanyakumari, Tiruppur, Cuddalore). The other cards must come from at least 5 DIFFERENT countries on several "
     "continents (Asia, Africa, Europe, the Americas, Australia). Search Indian sources (The Hindu, Dinamalar, Dina Thanthi, News18 Tamil, NDTV, Times of India, "
     "The New Indian Express) in Tamil, Hindi and English, and for the world use BBC, Reuters, Al Jazeera, local newspapers and public posts in each place's language. "
-    "Prefer the last 3 days, then the last 7.
-"
+    "Prefer the last 3 days, then the last 7.\n"
     "UPLOADED EXAMPLES ARE ONLY INSPIRATION: whatever picture or note the team uploaded shows the SPIRIT (ordinary people hurt by a problem an app could help). "
     "Do NOT search only for that incident or its look-alikes. At least 2/3 of the cards must be DIFFERENT real kinds of problem that no upload mentions: farmers and "
     "animals, food and water poisoning, fires, floods, landslides, storms and heat, road, rail, boat and air accidents, factory and mine accidents, scams that "
     "cheat poor people, hospital and medicine problems, power and water cuts, school and student problems, crime and safety of women and children, "
-    "pollution, lost people, fishermen and sea safety, delivery and gig workers, and more. At most 2 cards of the same type.
-"
+    "pollution, lost people, fishermen and sea safety, delivery and gig workers, and more. At most 2 cards of the same type.\n"
 )
 
 
