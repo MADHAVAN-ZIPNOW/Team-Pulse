@@ -142,6 +142,15 @@ class Checklist(ExcelLog):
             await self._call("POST", f"{sheet}/range(address='A1:Z300')/clear", "clear the old layout", {"applyTo": "All"})
         await self._call("PATCH", f"{sheet}/range(address='A1:{_col(width)}{len(rows)}')", "write the Excel tab", {"values": rows})
 
+    async def _tidy(self, name: str, values: list[list[Any]]) -> None:
+        """After every write: everything vertically centred and every row only as tall as its text (looks only; a failure is ignored)."""
+        sheet, last = self._sheet(name), _col(max(len(r) for r in values))
+        try:
+            await self._call("PATCH", f"{sheet}/range(address='A1:{last}{len(values)}')/format", "format", {"verticalAlignment": "Center"})
+            await self._call("POST", f"{sheet}/range(address='A1:{last}{len(values)}')/format/autofitRows", "format", {})
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _style(self, name: str, values: list[list[Any]]) -> None:
         """Header and section headings bold on a shaded band, items indented. Looks only, so a failure here is ignored."""
         sheet, width = self._sheet(name), max(len(r) for r in values)
@@ -152,7 +161,7 @@ class Checklist(ExcelLog):
             await self._call("PATCH", f"{sheet}/range(address='A1:{last}1')/format/font", "format", {"bold": True, "color": "#FFFFFF"})
             await self._call("PATCH", f"{sheet}/range(address='A:A')/format", "format", {"columnWidth": 330})
             if width > 1:
-                await self._call("PATCH", f"{sheet}/range(address='B:{last}')/format", "format", {"columnWidth": 240, "wrapText": True, "verticalAlignment": "Top"})
+                await self._call("PATCH", f"{sheet}/range(address='B:{last}')/format", "format", {"columnWidth": 240, "wrapText": True, "verticalAlignment": "Center"})
             n = len(LAYOUT) + 1
             await self._call("PATCH", f"{sheet}/range(address='A2:A{n}')/format", "format", {"indentLevel": 2})  # one call for every item row
             for at, (kind, _v) in enumerate(LAYOUT, start=2):
@@ -184,6 +193,7 @@ class Checklist(ExcelLog):
             vals = fresh_values()
             await self._put(TAB, vals)
             await self._style(TAB, vals)
+            await self._tidy(TAB, vals)
             laid = True
         if STAGES_TAB not in tabs:
             await self._call("POST", f"{self._book}/worksheets/add", "add an Excel tab", {"name": STAGES_TAB})
@@ -226,6 +236,7 @@ class Checklist(ExcelLog):
             await self._put(TAB, vals)
             if added:
                 await self._style(TAB, vals)
+            await self._tidy(TAB, vals)
         return added, changed
 
 
