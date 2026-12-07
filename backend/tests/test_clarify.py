@@ -49,3 +49,23 @@ def test_when_claude_fails_the_text_is_sent_as_typed_and_nothing_is_searched():
     for bad in (RuntimeError("down"), "not json"):
         out, _ = call(bad)
         assert out == {"status": "clear", "question": "ideas simmilar to monica projct", "source": None, "options": []}
+
+
+def test_the_conversation_so_far_reaches_claude_so_a_follow_up_is_understood():
+    claude = FakeClaude('{"status":"clear","question":"Show only the ideas that match DoseCircle","source":"sheet","options":[]}')
+    state = SimpleNamespace(claude=claude, claude_usage=SimpleNamespace(active=None), team_review=None, sheets=FakeSheets())
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A"), claude_source="own", claude_token=None)
+    body = ClarifyRequest(question="say only that match", history=[{"role": "user", "text": "ideas similar to monica project"}, {"role": "assistant", "text": "VisitCircle and RehabReminder are similar to DoseCircle"}])
+    out = asyncio.run(clarify(body, request, get_settings(), session))
+    assert out["source"] == "sheet" and "VisitCircle" in claude.prompts[0] and "follow-up" in claude.prompts[0]
+
+
+def test_a_greeting_is_answered_instantly_without_claude():
+    from app.routes.chat_routes import ask
+    claude = FakeClaude("{}")
+    state = SimpleNamespace(claude=claude, claude_usage=SimpleNamespace(active=None), team_review=None, sheets=None)
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    from app.schemas.ask import AskRequest
+    out = asyncio.run(ask(AskRequest(organization="dteksoftware", question="hii"), request, None, get_settings(), None))
+    assert "Hi!" in out.answer and claude.prompts == []

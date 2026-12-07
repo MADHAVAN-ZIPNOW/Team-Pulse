@@ -69,6 +69,10 @@ class ClarifyRequest(BaseModel):
     question: str = Field(min_length=1, max_length=300)
     project: str | None = Field(default=None, max_length=200)
     repository: str | None = Field(default=None, max_length=200)
+    history: list[dict] = Field(default_factory=list, max_length=8)  # the conversation so far: a short follow-up only makes sense with it
+
+
+SMALLTALK = re.compile(r"(?i)^(h+i+|he+y+|hel+o+|hai|yo|thanks?(?: you)?|thank u|thx|bye|good (?:morning|afternoon|evening|night)|vanakkam|nandri)[\s!.?]*$")
 
 
 @router.post("/ask/clarify", dependencies=[Depends(get_current_session), Depends(require_same_origin), Depends(rate_limit_dependency(_clarify_limiter, "clarify"))])
@@ -103,11 +107,14 @@ async def clarify(
         topics.append("teampulse: the developers' projects " + ", ".join(f"{n} (owner {c['owner']})" for n, c in tr.apps.items()) + " - reviews, commits, tasks, status, go live, test mode")
     topics.append("general: anything else")
     where = ", ".join(x for x in (body.project, body.repository) if x) or "no project selected"
-    prompt = (f"A teammate typed this into the Team Pulse chat: \"{typed.replace(chr(34), chr(39))}\". It may be misspelled, broken, missing words, or mixed English and Tamil. "
+    turns = [f"{'Teammate' if str(t.get('role')) == 'user' else 'Claude'}: {str(t.get('text', ''))[:500]}".replace(chr(10), " ") for t in body.history[-6:] if isinstance(t, dict)]
+    talk = (chr(10) + "The conversation so far (the new text is probably a follow-up to it; resolve words like 'that', 'only those', 'the first one' from it, and keep every option on the same topic):"
+            + chr(10) + chr(10).join(turns) + chr(10)) if turns else ""
+    prompt = (f"A teammate typed this into the Team Pulse chat: \"{typed.replace(chr(34), chr(39))}\". It may be misspelled, broken, missing words, or mixed English and Tamil. " + talk +
               "Where answers can come from:\n- " + "\n- ".join(topics) + f"\nCurrent selection: {where}.\n"
               "Do three things. (1) Rewrite it as ONE clear, complete question in the same language, fixing spelling and names (e.g. Monica -> Monika) using the names above. "
               '(2) Choose "source": the ONE place the answer must come from; "general" if none of the others clearly applies. '
-              '(3) Set "status" to "clear" only if you are at least 85% sure what they mean; otherwise "doubt" and give exactly three different, complete, specific questions in "options", most likely first. '
+              '(3) Set "status" to "clear" when the text is understandable on its own: greetings, thanks, small talk, general knowledge or how-to questions, and anything you are at least 70% sure about. Be reluctant to say "doubt": use it ONLY when the text is genuinely ambiguous between different places or meanings (e.g. one or two bare words, or a pronoun with nothing to refer to). Otherwise "doubt" and give exactly three different, complete, specific questions in "options", most likely first. '
               'Answer with ONE JSON object: {"status":"clear|doubt","question":"...","source":"sheet|azure|teampulse|general","options":[]}. No explanations.')
     scratch = Path(tempfile.gettempdir()) / "pr-assistant-clarify"
     scratch.mkdir(exist_ok=True)
@@ -148,6 +155,14 @@ async def ask(
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[Session, Depends(get_current_session)],
 ) -> AskResponse:
+    small = SMALLTALK.match(body.question.strip())
+    if small and not body.uploads:  # a greeting or thanks needs no Claude run: answer instantly
+        word = small.group(1).lower()
+        if word.startswith(("thank", "thx", "nandri")):
+            return AskResponse(answer="You're welcome! Ask me anything else whenever you like.")
+        if word.startswith(("bye",)):
+            return AskResponse(answer="Bye! Come back anytime.")
+        return AskResponse(answer="Hi! Ask me about your Azure DevOps projects and pull requests, the TeamPulse reviews, or the Innovative ideas sheet.")
     sheets = getattr(request.app.state, "sheets", None)
     is_admin = (session.user.email or "").lower() in settings.admin_users
     if sheets is not None and is_admin:  # "connect sheet <link>", "sheets", "remove sheet <name>"

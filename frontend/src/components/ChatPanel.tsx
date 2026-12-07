@@ -31,10 +31,26 @@ const PROJECT_SUGGESTIONS: Suggestion[] = [
 ];
 const MAX_LEN = 2000;
 
-interface Msg { role: "user" | "assistant"; text: string; note?: string }
+interface Msg { role: "user" | "assistant"; text: string; note?: string; asked?: string; source?: string | null }
 
-interface Session { id: string; title: string; pinned: boolean; renamed: boolean; updated: number; messages: Msg[] }
+interface Session { id: string; title: string; pinned: boolean; renamed: boolean; updated: number; messages: Msg[]; source?: string | null; preview?: string }
 const MAX_SESSIONS = 60;
+const SRC_ICON: Record<string, string> = { sheet: "📊", azure: "🔧", teampulse: "👥", general: "💬" };
+/** A readable session name: the corrected question when Claude fixed it, else what was typed; first letter up, no trailing mark. */
+function sessionTitle(m: Msg | undefined) {
+  const raw = (m?.asked ?? m?.text ?? "New chat").split(String.fromCharCode(10)).filter((l) => !l.startsWith("📎")).join(" ").replace(/\s+/g, " ").trim().replace(/[?.!]+$/, "");
+  const t = raw.charAt(0).toUpperCase() + raw.slice(1);
+  return (t.length > 56 ? t.slice(0, 55) + "…" : t) || "New chat";
+}
+function sessionPreview(list: Msg[]) {
+  const last = [...list].reverse().find((x) => x.role === "assistant");
+  return last ? last.text.replace(/[#*_>`|-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) : "";
+}
+function dayGroup(t: number) {
+  const d = new Date(t), now = new Date(), start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(now) - start(d)) / 86400000);
+  return diff <= 0 ? "Today" : diff === 1 ? "Yesterday" : diff < 7 ? "Last 7 days" : "Earlier";
+}
 const sessKey = (u: string) => `pra_sessions_v1:${u || "me"}`;
 function loadSessions(u: string): Session[] {
   try { const v = JSON.parse(localStorage.getItem(sessKey(u)) ?? "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
@@ -45,9 +61,12 @@ function saveSessions(u: string, list: Session[]) {
 }
 /** Commands, links, ids and long, carefully written questions go straight through; everything else is understood first (typos, missing words, mixed languages). */
 const COMMAND = /^(sheets?|go live|test mode|review|status|summary|manager|progress|short|guide|brief|connect|add|remove|disconnect|create|teampulse|team pulse)\b/i;
+const SMALLTALK = /^(h+i+|he+y+|hel+o+|hai|yo|ok(ay)?|thanks?( you)?|thank u|thx|bye|good (morning|afternoon|evening|night)|vanakkam|nandri|yes|no|sure|cool|great|nice|test)[\s!.?]*$/i;
+
 function needsUnderstanding(q: string) {
   const t = q.trim();
   if (!t || t.startsWith("/") || COMMAND.test(t) || /https?:[/][/]/i.test(t) || /#?[0-9]{3,}/.test(t)) return false;
+  if (SMALLTALK.test(t)) return false;
   return t.split(/\s+/).filter(Boolean).length <= 40;
 }
 
@@ -192,7 +211,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
   const [showHistory, setShowHistory] = useState(false);
   const [histFilter, setHistFilter] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; text: string } | null>(null);
-  const [ask, setAsk] = useState<{ typed: string; options: string[] | null; own: string; source: string | null } | null>(null);
+  const [ask, setAsk] = useState<{ typed: string; options: string[] | null; own: string; source: string | null; history: { role: "user" | "assistant"; text: string }[] } | null>(null);
   const [checking, setChecking] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -212,9 +231,10 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     setSessions((list) => {
       const id = activeId ?? crypto.randomUUID();
       if (!activeId) setActiveId(id);
-      const first = messages.find((m) => m.role === "user")?.text.replace(/^(📎[^\n]*\n)+/, "").trim() ?? "New chat";
+      const firstMsg = messages.find((m) => m.role === "user");
       const old = list.find((x) => x.id === id);
-      const next: Session = { id, title: old?.renamed ? old.title : first.slice(0, 48) || "New chat", pinned: old?.pinned ?? false, renamed: old?.renamed ?? false, updated: Date.now(), messages };
+      const next: Session = { id, title: old?.renamed ? old.title : sessionTitle(firstMsg), pinned: old?.pinned ?? false, renamed: old?.renamed ?? false, updated: Date.now(), messages,
+                              source: messages.find((m) => m.source)?.source ?? null, preview: sessionPreview(messages) };
       const out = [next, ...list.filter((x) => x.id !== id)];
       saveSessions(userName, out);
       return out;
@@ -280,27 +300,48 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     if (title) patchSession(renaming.id, (x) => ({ ...x, title, renamed: true }));
     setRenaming(null);
   }
-  /** Understand first: fix typos and names, pick where to look, and when Claude is in doubt let the person choose from three rewrites or write the real question. */
+  const tagLast = (patch: Partial<Msg>) => setMessages((m) => m.map((x, k) => (k === m.length - 1 && x.role === "user" ? { ...x, ...patch } : x)));
+  /** Understand first: fix typos and names, pick where to look, and when Claude is in doubt let the person choose from three rewrites or write the real question.
+   *  The message shows in the chat at once and the box is cleared, so it is clear the question was sent. */
   async function submit(question: string) {
     const q = question.trim();
     if (!q || !scope || busy || checking) return;
     if (!needsUnderstanding(q)) { void send(q); return; }
+    const history = messages.slice(-10).map((x) => ({ role: x.role, text: x.text.slice(0, 2500) }));
+    const clip = attached.length ? `${attached.map((a) => `📎 ${a.name}`).join(String.fromCharCode(10))}${String.fromCharCode(10)}` : "";
+    setMessages((m) => [...m, { role: "user", text: clip + q }]);
+    setInput("");
+    setError(null);
     setChecking(true);
     try {
-      const r = await api.clarify(q, scope.project, scope.repository);
-      if (r.status === "doubt" && r.options.length >= 2) { setAsk({ typed: q, options: r.options, own: q, source: r.source }); return; }
-      void send(q, true, { asked: r.question && r.question !== q ? r.question : undefined, source: r.source });
-    } catch { void send(q); } finally { setChecking(false); }
+      const r = await api.clarify(q, scope.project, scope.repository, history.slice(-6));
+      if (r.status === "doubt" && r.options.length >= 2) { setAsk({ typed: q, options: r.options, own: q, source: r.source, history }); return; }
+      const asked = r.question && r.question !== q ? r.question : undefined;
+      tagLast({ asked, source: r.source });
+      void send(q, false, { asked, source: r.source, history });
+    } catch { void send(q, false, { history }); } finally { setChecking(false); }
   }
-  function choose(text: string) { const src = ask?.source ?? null; setAsk(null); void send(text, true, { source: src }); }
+  function choose(text: string) {
+    if (!ask) return;
+    const { source, history } = ask;
+    setAsk(null);
+    tagLast({ asked: text, source });
+    void send(text, false, { asked: text, source, history });
+  }
+  function cancelAsk() {  // closed the popup: the question is taken back into the box
+    if (!ask) return;
+    setMessages((m) => m.slice(0, -1));
+    setInput(ask.typed);
+    setAsk(null);
+  }
 
-  async function send(question: string, addUserMessage = true, opts?: { asked?: string; source?: string | null }) {
+  async function send(question: string, addUserMessage = true, opts?: { asked?: string; source?: string | null; history?: { role: "user" | "assistant"; text: string }[] }) {
     const q = question.trim();
     if (!q || !scope || busy) return;
     setError(null);
     setLastQuestion(q);
     const clip = attached.length ? `${attached.map((a) => `📎 ${a.name}`).join("\n")}\n` : "";
-    if (addUserMessage) setMessages((m) => [...m, { role: "user", text: clip + q }]);
+    if (addUserMessage) setMessages((m) => [...m, { role: "user", text: clip + q, asked: opts?.asked, source: opts?.source }]);
     setInput("");
     mic.stop();
     voice.stop();
@@ -310,7 +351,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     setBusy(true);
     try {
       const prior = addUserMessage ? messages : messages.slice(0, -1);
-      const history = prior.slice(-10).map((x) => ({ role: x.role, text: x.text.slice(0, 2500) }));   // what was said so far
+      const history = opts?.history ?? prior.slice(-10).map((x) => ({ role: x.role, text: x.text.slice(0, 2500) }));   // what was said so far
       const res = await api.ask(scope, prId, opts?.asked ?? q, model, pid, history, attached.map((a) => a.id), opts?.source);
       const note = res.contextTruncated
         ? `Analyzed ${res.filesAnalyzed} of ${res.filesTotal} changed files (some content was truncated).`
@@ -371,25 +412,45 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
           <input value={histFilter} onChange={(e) => setHistFilter(e.target.value)} placeholder="Search chats…" className="m-2 rounded-lg border border-slate-700 px-2 py-1.5 text-xs outline-none" />
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {sessions.length === 0 && <p className="p-3 text-xs text-slate-500">No saved chats yet. Every conversation is saved here (in this browser) so you can come back to it.</p>}
-            {[...sessions].filter((x) => x.title.toLowerCase().includes(histFilter.toLowerCase())).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated).map((x) => (
-              <div key={x.id} className={`group mb-1 rounded-lg border px-2 py-1.5 ${x.id === activeId ? "border-sky-500 bg-sky-950/20" : "border-transparent hover:bg-slate-950"}`}>
-                {renaming?.id === x.id ? (
-                  <input autoFocus value={renaming.text} onChange={(e) => setRenaming({ id: x.id, text: e.target.value })} onBlur={commitRename}
-                    onKeyDown={(e) => { if (e.key === "Enter") commitRename(); if (e.key === "Escape") setRenaming(null); }}
-                    className="w-full rounded border border-sky-500 px-1.5 py-1 text-xs outline-none" />
-                ) : (
-                  <button onClick={() => openSession(x)} className="block w-full truncate text-left text-xs font-medium text-slate-100" title={x.title}>{x.pinned ? "📌 " : ""}{x.title}</button>
-                )}
-                <div className="mt-0.5 flex items-center gap-1 text-[10px] text-slate-500">
-                  <span>{new Date(x.updated).toLocaleDateString([], { month: "short", day: "numeric" })} · {x.messages.length} msgs</span>
-                  <span className="ml-auto flex gap-0.5 opacity-70 group-hover:opacity-100">
-                    <button onClick={() => patchSession(x.id, (y) => ({ ...y, pinned: !y.pinned }))} title={x.pinned ? "Unpin" : "Pin to the top"} className="rounded px-1 hover:bg-slate-800">{x.pinned ? "Unpin" : "Pin"}</button>
-                    <button onClick={() => setRenaming({ id: x.id, text: x.title })} title="Rename" className="rounded px-1 hover:bg-slate-800">Rename</button>
-                    <button onClick={() => removeSession(x)} title="Delete" className="rounded px-1 text-red-500 hover:bg-red-950/30">Delete</button>
-                  </span>
-                </div>
-              </div>
-            ))}
+            {(() => {
+              const shown = [...sessions].filter((x) => (x.title + " " + (x.preview ?? "")).toLowerCase().includes(histFilter.toLowerCase()))
+                .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated);
+              let lastGroup = "";
+              return shown.map((x) => {
+                const g = x.pinned ? "Pinned" : dayGroup(x.updated);
+                const head = g !== lastGroup ? <div className="px-1 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wide text-slate-500">{g}</div> : null;
+                lastGroup = g;
+                const n = x.messages.filter((m) => m.role === "user").length;
+                return (
+                  <div key={x.id}>
+                    {head}
+                    <div className={`group mb-1.5 rounded-xl border px-2.5 py-2 ${x.id === activeId ? "border-sky-500 bg-slate-950 ring-1 ring-sky-500" : "border-slate-800 hover:border-slate-600 hover:bg-slate-950"}`}>
+                      {renaming?.id === x.id ? (
+                        <input autoFocus value={renaming.text} onChange={(e) => setRenaming({ id: x.id, text: e.target.value })} onBlur={commitRename}
+                          onKeyDown={(e) => { if (e.key === "Enter") commitRename(); if (e.key === "Escape") setRenaming(null); }}
+                          className="w-full rounded border border-sky-500 px-1.5 py-1 text-xs outline-none" />
+                      ) : (
+                        <button onClick={() => openSession(x)} className="flex w-full items-start gap-2 text-left" title={x.title}>
+                          <span className="mt-0.5 text-sm" aria-hidden>{x.pinned ? "📌" : SRC_ICON[x.source ?? "general"] ?? "💬"}</span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[13px] font-semibold text-slate-100">{x.title}</span>
+                            {x.preview && <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug text-slate-500">{x.preview}</span>}
+                          </span>
+                        </button>
+                      )}
+                      <div className="mt-1.5 flex items-center gap-1 text-[10px] text-slate-500">
+                        <span>{new Date(x.updated).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {n} question{n === 1 ? "" : "s"}</span>
+                        <span className="ml-auto flex gap-1 opacity-60 group-hover:opacity-100">
+                          <button onClick={() => patchSession(x.id, (y) => ({ ...y, pinned: !y.pinned }))} title={x.pinned ? "Unpin" : "Pin to the top"} className="rounded px-1.5 py-0.5 hover:bg-slate-800">{x.pinned ? "Unpin" : "Pin"}</button>
+                          <button onClick={() => setRenaming({ id: x.id, text: x.title })} title="Rename" className="rounded px-1.5 py-0.5 hover:bg-slate-800">Rename</button>
+                          <button onClick={() => removeSession(x)} title="Delete" className="rounded px-1.5 py-0.5 text-red-500 hover:bg-red-950/30">Delete</button>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              });
+            })()}
           </div>
         </div>
       )}
@@ -401,7 +462,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
                 <h3 className="text-base font-semibold text-slate-100">What do you mean?</h3>
                 <p className="mt-0.5 text-xs text-slate-500">You wrote “{ask.typed}”. Pick the question you meant, or write it yourself.</p>
               </div>
-              <button onClick={() => setAsk(null)} aria-label="Close" className="rounded px-2 text-lg text-slate-500 hover:bg-slate-950">×</button>
+              <button onClick={cancelAsk} aria-label="Close" className="rounded px-2 text-lg text-slate-500 hover:bg-slate-950">×</button>
             </div>
             {ask.options === null ? (
               <div className="mt-4 flex items-center gap-3 text-sm text-slate-500"><MsLoader size={20} />Finding what you could mean…</div>
