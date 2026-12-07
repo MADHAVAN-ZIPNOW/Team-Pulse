@@ -58,6 +58,22 @@ EVERY = int(os.getenv("WORKER_POLL_SECONDS", "15"))
 WATCH_EVERY = int(os.getenv("WORKER_WATCH_SECONDS", "30"))
 
 
+HERE = Path(__file__).resolve().parent
+
+
+def _code_stamp() -> dict[str, float]:
+    return {f.name: f.stat().st_mtime for f in HERE.glob("*.py")}
+
+
+def _compiles() -> bool:
+    try:
+        for f in HERE.glob("*.py"):
+            compile(f.read_text(encoding="utf-8"), str(f), "exec")
+        return True
+    except (SyntaxError, ValueError, OSError):
+        return False
+
+
 def main() -> int:
     if not server.TOKEN:
         print("WORKER_TOKEN is not set (worker/.env).", file=sys.stderr)
@@ -79,7 +95,15 @@ def main() -> int:
     extra = [p.strip() for p in os.getenv("WATCH_PROJECTS", "").split(",") if p.strip()]   # normally empty: only projects Claude created are watched
     print(f"Worker {NAME} for {me} -> {server.URL}; projects Claude created are watched, old projects ({', '.join(sorted(VOICE_ONLY))}) are voice-only; project folders in {cfg.home}")
     last_watch = 0.0
+    stamp, changed = _code_stamp(), None
     while True:
+        # A newer worker.py, engine.py, ... on disk: this is the idle point between jobs, so restart onto the new code (Windows starts the worker again within a minute).
+        now = _code_stamp()
+        if now != stamp:
+            if now == changed and _compiles():   # unchanged for one more round (the file is fully written) and it compiles
+                print("the worker's code changed: restarting onto the new code", flush=True)
+                return 3                          # a non-zero exit: the scheduled task restarts it
+            changed = now
         try:
             on = [u for u in people if server.ping(NAME, u)]   # people who pressed Start (each is shown "Claude online" while this PC runs)
             if not on:                     # nobody has pressed Start (or all pressed Stop): do nothing at all
