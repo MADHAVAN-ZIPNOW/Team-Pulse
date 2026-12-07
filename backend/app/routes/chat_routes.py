@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import re
 import tempfile
@@ -77,35 +78,57 @@ async def clarify(
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[Session, Depends(get_current_session)],
 ) -> dict:
-    """The user typed only a few words (or a broken sentence): three complete questions they probably mean. [] when Claude cannot help, and the chat then just sends what was typed."""
+    """Understands what the person typed (even broken, misspelled or mixed English/Tamil) before anything is searched.
+
+    -> {"status": "clear"|"doubt", "question": the clean rewrite, "source": sheet|azure|teampulse|general, "options": three rewrites when in doubt}.
+    When it cannot help, the answer is {"status": "clear", "question": <as typed>, "source": null}: the chat just sends what was typed."""
     from claude_agent_sdk import ClaudeAgentOptions
+    typed = body.question.strip()
+    fallback = {"status": "clear", "question": typed, "source": None, "options": []}
     active = request.app.state.claude_usage.active
     token = effective_claude_token(session, settings, active)
-    topics = ["Azure DevOps (pull requests, work items, repositories, branches, sprints)", "the team's 'Innovative ideas' Google Sheet (who wrote which idea)"]
+    is_admin = (session.user.email or "").lower() in settings.admin_users
+    sheets = getattr(request.app.state, "sheets", None)
+    digest = ""
+    if sheets is not None:
+        try:
+            digest = await asyncio.wait_for(sheets.digest(), 8)
+        except Exception:  # noqa: BLE001
+            digest = ""
     tr = getattr(request.app.state, "team_review", None)
-    if tr is not None and (session.user.email or "").lower() in settings.admin_users:
-        topics.append("TeamPulse: " + ", ".join(tr.apps) + " (reviews, work items, status, go live, test mode)")
+    topics = ["azure: Azure DevOps (pull requests, work items, repositories, branches, sprints, code)"]
+    if digest:
+        topics.append("sheet: the team's Innovative ideas Google Sheet (who wrote which idea; finding similar ideas). What it holds:\n" + digest)
+    if tr is not None and is_admin:
+        topics.append("teampulse: the developers' projects " + ", ".join(f"{n} (owner {c['owner']})" for n, c in tr.apps.items()) + " - reviews, commits, tasks, status, go live, test mode")
+    topics.append("general: anything else")
     where = ", ".join(x for x in (body.project, body.repository) if x) or "no project selected"
-    prompt = (f"A teammate typed this into the Team Pulse chat, but it is short or has words missing: \"{body.question.replace(chr(34), chr(39))}\". "
-              f"The chat can answer about: {'; '.join(topics)}. Current selection: {where}. "
-              "Work out what they most likely mean (the words may be misspelled, English or Tamil). "
-              'Answer with ONE JSON object: {"options":["question 1","question 2","question 3"]}: exactly three different, complete, specific questions in the same language, '
-              "each under 18 words, ordered from most to least likely. No explanations.")
+    prompt = (f"A teammate typed this into the Team Pulse chat: \"{typed.replace(chr(34), chr(39))}\". It may be misspelled, broken, missing words, or mixed English and Tamil. "
+              "Where answers can come from:\n- " + "\n- ".join(topics) + f"\nCurrent selection: {where}.\n"
+              "Do three things. (1) Rewrite it as ONE clear, complete question in the same language, fixing spelling and names (e.g. Monica -> Monika) using the names above. "
+              '(2) Choose "source": the ONE place the answer must come from; "general" if none of the others clearly applies. '
+              '(3) Set "status" to "clear" only if you are at least 85% sure what they mean; otherwise "doubt" and give exactly three different, complete, specific questions in "options", most likely first. '
+              'Answer with ONE JSON object: {"status":"clear|doubt","question":"...","source":"sheet|azure|teampulse|general","options":[]}. No explanations.')
     scratch = Path(tempfile.gettempdir()) / "pr-assistant-clarify"
     scratch.mkdir(exist_ok=True)
     env = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""}
     if token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = token
     options = ClaudeAgentOptions(model="haiku", cwd=str(scratch), permission_mode="dontAsk", strict_mcp_config=True, setting_sources=[], env=env,
-                                 system_prompt="You turn a half-written question into three clear questions. Answer with JSON only.", tools=[], allowed_tools=[], max_turns=2,
+                                 system_prompt="You understand half-written questions. Answer with JSON only.", tools=[], allowed_tools=[], max_turns=2,
                                  disallowed_tools=["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "NotebookEdit", "Task", "TodoWrite"])
     try:
         raw = await request.app.state.claude.run_custom(prompt, options, timeout=40)
         m = re.search(r"\{.*\}", raw, re.S)
-        opts = [str(x).strip()[:200] for x in (json.loads(m.group(0)).get("options") or []) if str(x).strip()] if m else []
-    except Exception:  # noqa: BLE001 - the popup is a help; without it the question is sent as typed
-        opts = []
-    return {"options": opts[:3]}
+        data = json.loads(m.group(0)) if m else {}
+    except Exception:  # noqa: BLE001 - understanding is a help; without it the question is sent as typed
+        return fallback
+    opts = [str(x).strip()[:200] for x in (data.get("options") or []) if str(x).strip()][:3]
+    source = data.get("source") if data.get("source") in ("sheet", "azure", "teampulse", "general") else None
+    question = str(data.get("question") or "").strip()[:600] or typed
+    if str(data.get("status")) == "doubt" and len(opts) >= 2:
+        return {"status": "doubt", "question": question, "source": source, "options": opts}
+    return {"status": "clear", "question": question, "source": source, "options": []}
 
 
 @router.post(
@@ -143,7 +166,7 @@ async def ask(
         if re.match(r"(?i)^(?:sheets|list sheets|sheet status)\??$", q):
             rows = await sheets.status()
             return AskResponse(answer="\n".join(f"- {r['name']}: " + (r["error"] if r["error"] else ", ".join(f"{t} ({n} rows)" for t, n in r["tabs"].items())) for r in rows) or "No sheet is connected. Say: connect sheet <link> <name>.")
-    if is_admin and getattr(request.app.state, "team_review", None):
+    if is_admin and getattr(request.app.state, "team_review", None) and body.source in (None, "teampulse"):
         try:  # "review DoseCircle", "create the work items", "manager summary", "go live" ... (admins only)
             reply = await request.app.state.team_review.chat(body.question)
         except Exception as exc:  # noqa: BLE001
@@ -189,13 +212,19 @@ async def ask(
     if settings.az_enabled and session.az_dir and session.az_user:  # az_user is set once az sign-in is verified
         az = AzContext(config_dir=session.az_dir, org=org, policy=settings.az_policy)
     who_id = session.user.email or session.user.name
+    src = body.source  # decided when the question was understood; None = an older page, so fall back to plain keyword hints
+    sheet_words = bool(re.search(r"(?i)\b(ideas?|innovative|sheet|spreadsheet|excel|who (wrote|write|suggested)|people (wrote|write))\b", body.question))
+    want_sheet = src == "sheet" or (src is None and sheet_words)
     tr = getattr(request.app.state, "team_review", None)
-    if tr is not None and is_admin:  # a project named in the question: its spec is context, so "ideas similar to DoseCircle" can be answered
+    if tr is not None and is_admin and (src in ("sheet", "teampulse") or (src is None and sheet_words)):  # a project named in the question: its spec is context, so "ideas similar to DoseCircle" can be answered
         ql = body.question.lower()
+        qwords = re.findall(r"[a-z]{3,}", ql)
         for name, cfg in tr.apps.items():
-            if name.lower() in ql and cfg.get("specText"):
+            first = cfg["owner"].split()[0].lower()  # "Monica's project" (any near spelling of the owner's first name) means that person's project
+            named = name.lower() in ql or any(difflib.SequenceMatcher(None, first, w).ratio() >= 0.8 for w in qwords)
+            if named and cfg.get("specText"):
                 context_text = f"{context_text}" + chr(10) * 2 + f'<project_spec name="{name}">' + chr(10) + cfg["specText"][:6000] + chr(10) + "</project_spec>"
-    if sheets is not None:
+    if sheets is not None and want_sheet:  # the sheet is read only when the question is about it
         sheet_text = await sheets.context(body.question)
         if sheet_text:
             context_text = (f"{context_text}\n\n<team_spreadsheet>\nThe team's connected Google Sheet(s), read just now. Answer questions about it from this data only, quote exact cells and say which sheet and tab, "

@@ -1,5 +1,4 @@
 import asyncio
-import json
 from types import SimpleNamespace
 
 from app.config import get_settings
@@ -17,20 +16,36 @@ class FakeClaude:
         return self.reply
 
 
-def call(reply, text="whais your ?"):
+class FakeSheets:
+    async def digest(self):
+        return "Sheet 'Innovative ideas', tab 'Sheet1': 179 rows; columns: Name, Topic, Explainations; people: Dhamu T, Monika Sri B"
+
+
+def call(reply, text="ideas simmilar to monica projct"):
     claude = FakeClaude(reply)
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(claude=claude, claude_usage=SimpleNamespace(active=None), team_review=None)))
+    state = SimpleNamespace(claude=claude, claude_usage=SimpleNamespace(active=None), team_review=None, sheets=FakeSheets())
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
     session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A"), claude_source="own", claude_token=None)
-    out = asyncio.run(clarify(ClarifyRequest(question=text), request, get_settings(), session))
-    return out, claude
+    return asyncio.run(clarify(ClarifyRequest(question=text), request, get_settings(), session)), claude
 
 
-def test_three_options_come_back_and_the_prompt_carries_what_was_typed():
-    out, claude = call('Sure: {"options":["What is your name?","What is your purpose?","Which model are you?","a fourth"]}')
-    assert out["options"] == ["What is your name?", "What is your purpose?", "Which model are you?"]
-    assert "whais your ?" in claude.prompts[0]
+def test_a_clear_question_comes_back_rewritten_with_the_place_to_look():
+    out, claude = call('{"status":"clear","question":"Which ideas in the Innovative ideas sheet are similar to Monika\'s project?","source":"sheet","options":[]}')
+    assert out["status"] == "clear" and out["source"] == "sheet" and "Monika" in out["question"] and out["options"] == []
+    assert "Dhamu T" in claude.prompts[0] and "ideas simmilar to monica projct" in claude.prompts[0]   # the sheet's people and the typed text are what Claude sees
 
 
-def test_when_claude_fails_there_are_no_options_and_the_chat_sends_the_text_as_typed():
-    assert call(RuntimeError("down"))[0]["options"] == []
-    assert call("not json at all")[0]["options"] == []
+def test_in_doubt_three_options_come_back():
+    out, _ = call('{"status":"doubt","question":"q","source":"sheet","options":["one?","two?","three?","four?"]}')
+    assert out["status"] == "doubt" and out["options"] == ["one?", "two?", "three?"] and out["source"] == "sheet"
+
+
+def test_doubt_without_usable_options_is_treated_as_clear():
+    out, _ = call('{"status":"doubt","question":"q","source":"azure","options":["only one"]}')
+    assert out["status"] == "clear" and out["options"] == []
+
+
+def test_when_claude_fails_the_text_is_sent_as_typed_and_nothing_is_searched():
+    for bad in (RuntimeError("down"), "not json"):
+        out, _ = call(bad)
+        assert out == {"status": "clear", "question": "ideas simmilar to monica projct", "source": None, "options": []}

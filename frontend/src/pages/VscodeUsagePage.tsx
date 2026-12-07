@@ -13,7 +13,7 @@ const tone = (n: number | null) => (n == null ? GREY : n >= 90 ? RED : n >= 70 ?
 const uid = (a: VscodeAccount) => a.email || `name:${a.name}`;
 const fmtAt = (t: number) => new Date(t).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-function Card({ title, pct, pc, reset, note, who }: { title: string; pct: number | null; pc: number; reset: number | null; note: string; who: string }) {
+function Card({ title, pct, pc, reset, note, who }: { title: string; pct: number | null; pc: number | null; reset: number | null; note: string; who: string }) {
   return (
     <div className="flex min-h-0 flex-col justify-between rounded-xl border border-[#e1dfdd] bg-white p-5">
       <div className="text-[13px] font-semibold uppercase tracking-wide text-[#605e5c]">{title}</div>
@@ -23,8 +23,9 @@ function Card({ title, pct, pc, reset, note, who }: { title: string; pct: number
           <div className="mt-1 text-[13px] text-[#605e5c]">used on the whole account</div>
         </div>
         <div>
-          <div className="text-[64px] font-semibold leading-none" style={{ color: BLUE }}>+{p1(pc)}</div>
-          <div className="mt-1 text-[13px] text-[#605e5c]">used on this PC ({who}), measured</div>
+          {pc == null
+            ? <><div className="text-[28px] font-semibold leading-tight text-[#8a8886]">Not tracked here</div><div className="mt-1 text-[13px] text-[#605e5c]">This is the online copy, so it cannot see {who}'s PC. Open Team Pulse on that PC (localhost:5180) for the PC share.</div></>
+            : <><div className="text-[64px] font-semibold leading-none" style={{ color: BLUE }}>+{p1(pc)}</div><div className="mt-1 text-[13px] text-[#605e5c]">used on this PC ({who}), measured</div></>}
         </div>
       </div>
       <div>
@@ -84,9 +85,9 @@ export function VscodeUsagePage() {
 
           <section className="grid min-h-0 min-w-0 gap-4">
            <div className="grid min-h-0 grid-cols-2 gap-4">
-            <Card who={who} title={`5-hour session - ${acc.name}`} pct={acc.nowFive} pc={acc.five?.risePc ?? 0} reset={acc.fiveReset ? new Date(acc.fiveReset).getTime() : null}
+            <Card who={who} title={`5-hour session - ${acc.name}`} pct={acc.nowFive} pc={data?.pcTracked === false ? null : acc.five?.risePc ?? 0} reset={acc.fiveReset ? new Date(acc.fiveReset).getTime() : null}
               note={acc.five ? `Measured since ${fmtAt(acc.five.firstSeen * 1000)}. The first ${p1(acc.five.atFirstSeen)} was used before recording began and cannot be split.` : "Recording of this window starts now; what was used before cannot be split."} />
-            <Card who={who} title={`This week (7 day) - ${acc.name}`} pct={acc.nowSeven} pc={weekPc} reset={acc.sevenReset ? new Date(acc.sevenReset).getTime() : null}
+            <Card who={who} title={`This week (7 day) - ${acc.name}`} pct={acc.nowSeven} pc={data?.pcTracked === false ? null : weekPc} reset={acc.sevenReset ? new Date(acc.sevenReset).getTime() : null}
               note={`Measured since ${since}. Usage before that is part of the account total but is not attributed to anyone.`} />
            </div>
           </section>

@@ -43,12 +43,12 @@ function saveSessions(u: string, list: Session[]) {
   const keep = [...list.filter((x) => x.pinned), ...list.filter((x) => !x.pinned)].slice(0, MAX_SESSIONS);
   try { localStorage.setItem(sessKey(u), JSON.stringify(keep.map((x) => ({ ...x, messages: x.messages.slice(-40).map((m) => ({ ...m, text: m.text.slice(0, 6000) })) })))); } catch { /* storage may be full or blocked */ }
 }
-/** A few words, or a broken sentence: worth asking what the person means. Known commands go straight through. */
+/** Commands, links, ids and long, carefully written questions go straight through; everything else is understood first (typos, missing words, mixed languages). */
 const COMMAND = /^(sheets?|go live|test mode|review|status|summary|manager|progress|short|guide|brief|connect|add|remove|disconnect|create|teampulse|team pulse)\b/i;
-function isVague(q: string) {
+function needsUnderstanding(q: string) {
   const t = q.trim();
   if (!t || t.startsWith("/") || COMMAND.test(t) || /https?:[/][/]/i.test(t) || /#?[0-9]{3,}/.test(t)) return false;
-  return t.split(/\s+/).filter(Boolean).length <= 3;
+  return t.split(/\s+/).filter(Boolean).length <= 40;
 }
 
 function CopilotBadge({ size = 28 }: { size?: number }) {
@@ -192,7 +192,8 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
   const [showHistory, setShowHistory] = useState(false);
   const [histFilter, setHistFilter] = useState("");
   const [renaming, setRenaming] = useState<{ id: string; text: string } | null>(null);
-  const [ask, setAsk] = useState<{ typed: string; options: string[] | null; own: string } | null>(null);
+  const [ask, setAsk] = useState<{ typed: string; options: string[] | null; own: string; source: string | null } | null>(null);
+  const [checking, setChecking] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -279,21 +280,21 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     if (title) patchSession(renaming.id, (x) => ({ ...x, title, renamed: true }));
     setRenaming(null);
   }
-  /** Typed only a few words: ask Claude what it might mean and let the person pick one of three, or write the real question. */
+  /** Understand first: fix typos and names, pick where to look, and when Claude is in doubt let the person choose from three rewrites or write the real question. */
   async function submit(question: string) {
     const q = question.trim();
-    if (!q || !scope || busy) return;
-    if (!isVague(q)) { void send(q); return; }
-    setAsk({ typed: q, options: null, own: q });
+    if (!q || !scope || busy || checking) return;
+    if (!needsUnderstanding(q)) { void send(q); return; }
+    setChecking(true);
     try {
       const r = await api.clarify(q, scope.project, scope.repository);
-      if (!r.options.length) { setAsk(null); void send(q); return; }
-      setAsk({ typed: q, options: r.options, own: q });
-    } catch { setAsk(null); void send(q); }
+      if (r.status === "doubt" && r.options.length >= 2) { setAsk({ typed: q, options: r.options, own: q, source: r.source }); return; }
+      void send(q, true, { asked: r.question && r.question !== q ? r.question : undefined, source: r.source });
+    } catch { void send(q); } finally { setChecking(false); }
   }
-  function choose(text: string) { setAsk(null); void send(text); }
+  function choose(text: string) { const src = ask?.source ?? null; setAsk(null); void send(text, true, { source: src }); }
 
-  async function send(question: string, addUserMessage = true) {
+  async function send(question: string, addUserMessage = true, opts?: { asked?: string; source?: string | null }) {
     const q = question.trim();
     if (!q || !scope || busy) return;
     setError(null);
@@ -310,7 +311,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
     try {
       const prior = addUserMessage ? messages : messages.slice(0, -1);
       const history = prior.slice(-10).map((x) => ({ role: x.role, text: x.text.slice(0, 2500) }));   // what was said so far
-      const res = await api.ask(scope, prId, q, model, pid, history, attached.map((a) => a.id));
+      const res = await api.ask(scope, prId, opts?.asked ?? q, model, pid, history, attached.map((a) => a.id), opts?.source);
       const note = res.contextTruncated
         ? `Analyzed ${res.filesAnalyzed} of ${res.filesTotal} changed files (some content was truncated).`
         : undefined;
@@ -483,6 +484,7 @@ export function ChatPanel({ prId, scope, userName }: { prId: number | null; scop
                 </div>
               ),
             )}
+            {checking && !ask && <div className="flex items-center gap-2 text-xs text-slate-500"><MsLoader size={16} />Understanding your question…</div>}
             {busy && <Thinking startedAt={startedAt} question={lastQuestion ?? ""} progressId={progressId} />}
             {error && (
               <div className="space-y-2">

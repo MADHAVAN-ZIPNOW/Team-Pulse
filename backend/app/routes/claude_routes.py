@@ -6,6 +6,7 @@ never logged, and is dropped on logout or when the session has been idle for 30 
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Annotated
 
 from pydantic import BaseModel
@@ -219,6 +220,7 @@ async def vscode_usage(
     live = {label: lim for label, lim in zip(tokens, got) if lim}  # real weekly / 5-hour % of each shared account
     v.record_limits(live)
     rep = await asyncio.to_thread(v.report, max(1, min(days, 90)), None, live, list(tokens))
+    rep["pcTracked"] = not os.getenv("RENDER")  # on Render there is no PC to watch: only the account percentages are real there
     return rep
 
 

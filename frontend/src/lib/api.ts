@@ -52,7 +52,7 @@ export interface VscodeDay { day: string; start: number; end: number; rise: numb
 export interface VscodeAccount { name: string; email: string; signedIn: boolean; live: boolean; nowSeven: number | null; nowFive: number | null; fiveReset: string | null; five: { windowStart: number; firstSeen: number; atFirstSeen: number; now: number; rise: number; risePc: number } | null; sevenReset: string | null; recordedSince: number | null; days: VscodeDay[] }
 export interface VscodePcDay { day: string; messages: number; tokens: number; activeMin: number; spans: [number, number][]; hours: number[] }
 export interface VscodeEvent { ts: number; since: number; account: string; from: number; to: number; rise: number; pcMessages: number }
-export interface VscodeUsageReport { events: VscodeEvent[]; pcUser: string; current: string | null; recordingSince: number | null; pcDays: VscodePcDay[]; accounts: VscodeAccount[] }
+export interface VscodeUsageReport { events: VscodeEvent[]; pcUser: string; current: string | null; recordingSince: number | null; pcDays: VscodePcDay[]; accounts: VscodeAccount[]; pcTracked?: boolean }
 
 export interface TeamTask { n: number; title: string; week: number; due: string; assignee: string; acceptance: string }
 export interface TeamProject {
@@ -414,12 +414,12 @@ export const api = {
     return request("/api/files/upload-one", { method: "POST", body: form });
   },
   clarify: (question: string, project?: string | null, repository?: string | null) =>
-    request<{ options: string[] }>("/api/ask/clarify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, project: project ?? undefined, repository: repository ?? undefined }) }),
+    request<{ status: "clear" | "doubt"; question: string; source: "sheet" | "azure" | "teampulse" | "general" | null; options: string[] }>("/api/ask/clarify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, project: project ?? undefined, repository: repository ?? undefined }) }),
   askProgress: (id: string) => request<AskProgress>(`/api/ask/progress/${id}`),
-  ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = [], uploads: string[] = []) =>
+  ask: (scope: AskScope, pullRequestId: number | null, question: string, model?: string, progressId?: string, history: { role: "user" | "assistant"; text: string }[] = [], uploads: string[] = [], source?: string | null) =>
     request<AskResponse>("/api/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...scope, pullRequestId: pullRequestId ?? undefined, question, model: model || undefined, progressId, history, uploads }),
+      body: JSON.stringify({ ...scope, pullRequestId: pullRequestId ?? undefined, question, model: model || undefined, progressId, history, uploads, source: source || undefined }),
     }),
 };

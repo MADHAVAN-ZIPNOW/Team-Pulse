@@ -105,6 +105,19 @@ class SheetSource:
             out.append({"name": i["name"], "id": i["id"], "tabs": {t: len(r) for t, r in c["tabs"].items()}, "error": c["error"]})
         return out
 
+    async def digest(self) -> str:
+        """A few lines about what the sheets hold (column names and the people in them), so a misspelled question can be matched to the right sheet and name."""
+        out = []
+        for i in self.items:
+            c = await self.read(i)
+            for tab, rows in c["tabs"].items():
+                if not rows:
+                    continue
+                head = [h for h in rows[0] if h and h != ".0."]
+                names = sorted({r[1] for r in rows[1:] if len(r) > 1 and r[1].strip()})[:40] if any(h.lower() == "name" for h in rows[0]) else []
+                out.append(f"Sheet '{i['name']}', tab '{tab}': {len(rows) - 1} rows; columns: {', '.join(head)}" + (f"; people: {', '.join(names)}" if names else ""))
+        return "\n".join(out)
+
     async def context(self, question: str) -> str | None:
         """The sheet text for the chat: everything when it fits, otherwise the header rows plus the rows that match the question."""
         blocks, problems = [], []
