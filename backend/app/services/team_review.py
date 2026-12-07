@@ -310,7 +310,7 @@ class TeamReview:
             blocks.append(f"<h3>{e(app)} - {e(facts['owner'])} - <u>{e(str(r.get('status', '?')).upper())}</u></h3>"
                           f"<p>Day {facts['dayOfPlan']} of {facts['planDays']}. Commits: {facts['commitCount']}, branches: {len(facts['branches'])}, work items created: {facts['workItemsCreated']}, "
                           f"scores so far: {e(', '.join(map(str, facts['scores'])) or 'none')}.</p><p><b>How they are doing</b><br>{e(str(r.get('howTheyAreDoing', '')))}</p>"
-                          f"<p><b>How they work</b><br>{e(str(r.get('howTheyWork', '')))}</p><ul>{"".join(f"<li>{e(x)}</li>" for x in ((facts.get('workStyle') or {}).get('signals') or []))}</ul><p><b>Problems</b></p>{ul(r.get('problems') or [])}<p><b>What they need to improve</b></p>{ul(r.get('improve') or [])}"
+                          f"<p><b>How they work</b><br>{e(str(r.get('howTheyWork', '')))}</p><ul>{''.join('<li>%s</li>' % e(x) for x in ((facts.get('workStyle') or {}).get('signals') or []))}</ul><p><b>Problems</b></p>{ul(r.get('problems') or [])}<p><b>What they need to improve</b></p>{ul(r.get('improve') or [])}"
                           f"<p><b>Worst case (projection)</b></p>{ul(r.get('worstCase') or [])}<p><b>Next steps</b></p>{ul(r.get('nextSteps') or [])}")
         body = "<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px'><h2>TeamPulse progress report</h2>" + "".join(blocks) + "</div>"
         subject = f"[TeamPulse] Progress report - {self._now().strftime('%Y-%m-%d')}"
