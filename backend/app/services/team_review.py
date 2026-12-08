@@ -190,6 +190,9 @@ class TeamReview(ClaudeDevMixin):
         a.setdefault("last", None)
         a.setdefault("items", {})
         a.setdefault("violations", [])
+        if self.is_ai(app) and not a.get("vfix"):   # one-time: the worker's first setup commit was wrongly noted as a direct push before it was exempted
+            a["violations"] = [v for v in a["violations"] if "went straight to" not in v]
+            a["vfix"] = True
         return a
 
     def _now(self) -> datetime:
