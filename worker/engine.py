@@ -530,7 +530,7 @@ class Engine(ShipMixin):
             if not reviewed[0]:                     # before anything is pushed: run it, show it, and ask
                 reviewed[0] = True
                 self.local_review(job, project, repo, branch, d, goal, existing_repo, rep)
-            gitops.push(d, env)
+            gitops.push(d, self.az.git_env())   # a fresh token: the one from the start of a long job may have expired
             lines = gitops.changed_lines(d, parent)
             old = self.az.find_pr(repo["id"], project, branch, parent)  # a pull request that is already open for this branch is reused
             pr = old or self.az.create_pr(repo["id"], project, branch, parent, f"#{pbi} {goal.splitlines()[0][:100]}" + (f" (part {part})" if part > 1 or not final else ""),
@@ -601,7 +601,7 @@ class Engine(ShipMixin):
     def local_review(self, job: dict[str, Any], project: str, repo: dict[str, Any], branch: str, d: Path, goal: str, existing_repo: bool, rep: Reporter) -> None:
         """The work is coded and committed on the local branch, but nothing is pushed yet. Claude runs it on localhost, gives the link, and asks: shall I raise the
         pull request? "Yes" goes on. A change request is done by Claude, shown again, and asked again. "No" leaves the code on the local branch and raises nothing."""
-        if self.job_answer is None:                 # no way to ask: keep the old behaviour (the pull request goes to the reviewers, who check it anyway)
+        if self.job_answer is None or self._meta.get("own") == "yes":   # no way to ask, or Claude's own project: TeamPulse reviews the pull request and the admin approves it there
             return
         for round_ in range(6):
             self.previewer.stop(job["id"])

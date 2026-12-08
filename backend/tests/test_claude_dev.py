@@ -239,3 +239,22 @@ def test_restart_closes_the_open_job_and_sends_a_new_one(tmp_path):
     asyncio.run(t.claude_drive("Farm"))
     r = asyncio.run(t.claude_restart("Farm"))
     assert r["restarted"] and r["closed"] == 1 and J.finished == ["j1"] and len(t.jobs.made) == 2 and t.jobs.made[1][2]["key"] != t.jobs.made[0][2]["key"]
+
+
+def test_claude_branch_is_judged_on_its_own_subtasks_not_the_whole_task(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers.", 4, [], "", 10)
+    task = {"id": 2194, "title": "Project setup", "done": "Node lint. Flutter scaffold. Env config."}
+    p = t._prompt("Farm", "feature/2194-x", [], [], [], [], 1, task)
+    assert "PART OF TASK #2194" in p and "never list them as MISSING" in p and "pull request size" in p
+    h = t._prompt("DoseCircle", "develop", [], [], [], [], 1, task) if "DoseCircle" in t.apps else ""
+    assert "PART OF TASK" not in h
+
+
+def test_worker_skips_the_localhost_question_for_claude_projects():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
+    src = (Path(__file__).resolve().parents[2] / "worker" / "engine.py").read_text(encoding="utf-8")
+    assert 'self._meta.get("own") == "yes":' in src.split("def local_review", 1)[1][:900]
