@@ -67,6 +67,9 @@ class ClaudeDevMixin:
             return {"app": app, "queued": None, "reason": "not live, not a Claude project, or no job queue"}
         st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
         await self.claude_refix(app)
+        for tid, rec in list((st.get("tasks") or {}).items()):   # a clean review whose pull request did not exist yet: ask the admin as soon as it does
+            if rec.get("stage") == "may-pr-develop" and rec.get("status") == "DONE" and rec.get("branch"):
+                await self.claude_ask(app, rec["branch"], "development")
         for it in self.plan_items(app):  # type: ignore[attr-defined]
             n = str(it["n"])
             item = st["items"].get(n) or {}
@@ -202,7 +205,7 @@ class ClaudeDevMixin:
             return
         cl = self._cl(app)
         text = f"Fix the TeamPulse sub-tasks {', '.join(new)} of PBI #{task['id']} on the branch {branch_name(branch)} of {self.apps[app]['repo']} (project {PROJECT}), then update its pull request into development."
-        meta = {"pbi": str(task["id"]), "tasks": ",".join(new), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{task['id']}:fix:{new[0]}", "approved": "yes"}
+        meta = {"pbi": str(task["id"]), "tasks": ",".join(new), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{task['id']}:fix:{new[0]}", "approved": "yes", "fixbranch": branch_name(branch)}   # the worker continues THIS branch and its pull request
         job = await self.jobs.create("pbi", text, PROJECT, self._by(), meta)
         cl.setdefault("fixes", []).append(job.get("id", ""))
         cl.setdefault("fixmeta", {})[job.get("id", "")] = {"text": text, "meta": meta, "tries": 0}   # kept so that a fix job that failed or was cut off is sent again
@@ -249,9 +252,12 @@ class ClaudeDevMixin:
                 except Exception:  # noqa: BLE001
                     pass
             n = int(rec.get("tries", 0)) + 1
-            meta = {**rec["meta"], "key": f"{rec['meta']['key']}:r{n}"}
+            import re as _re
+            found = _re.search(r"on the branch (\S+) of ", rec["text"])
+            base = {**rec["meta"], **({"fixbranch": found.group(1)} if found and not rec["meta"].get("fixbranch") else {})}
+            meta = {**base, "key": f"{rec['meta']['key']}:r{n}"}
             new = await self.jobs.create("pbi", rec["text"], PROJECT, self._by(), meta)  # type: ignore[union-attr]
-            meta_all[new.get("id", "")] = {"text": rec["text"], "meta": {**rec["meta"]}, "tries": n}
+            meta_all[new.get("id", "")] = {"text": rec["text"], "meta": {k: v for k, v in base.items()}, "tries": n}
             sent += 1
         cl["fixmeta"] = meta_all
         if sent:

@@ -1045,6 +1045,7 @@ class TeamReview(ClaudeDevMixin):
             elif rec["status"] != "DONE" and rec.get("stage") == "may-pr-develop":
                 rec["stage"] = "building"  # new pushes broke the approval: it must be reviewed again
             if self.is_ai(app) and rec["status"] == "DONE" and rec.get("stage") == "may-pr-develop" and not self.must_fix(res):
+                rec["branch"] = branch_name(branch)   # TeamPulse asks again at every check until a pull request for it exists
                 await self.claude_ask(app, branch, "development")  # clean review: the admin is asked to approve the feature pull request
         if branch_name(branch) == "development":
             high = [f for f in (res.get("findings") or []) if isinstance(f, dict) and f.get("severity") == "High" and f.get("status") in ("MISMATCH", "MISSING", "EXTRA") and f.get("since") != "fixed"]

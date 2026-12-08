@@ -510,8 +510,12 @@ class Engine(ShipMixin):
         done_tasks: list[dict[str, Any]] = []
         group: list[dict[str, Any]] = []
 
+        fix = str((job.get("meta") or {}).get("fixbranch") or "")   # a TeamPulse bug-fix job: continue the branch of the pull request that was reviewed
+        if fix and not gitops.run(["rev-parse", "--verify", "-q", f"origin/{fix}"], d, check=False):
+            fix = ""
+
         def open_branch(stack_on: str) -> str:
-            name = f"feature/{pbi}-" + (f"t{tasks[0]['id']}-" if only_some else "") + gitops.slug(goal.splitlines()[0], 30) + (f"-part{part}" if part > 1 else "")
+            name = fix or (f"feature/{pbi}-" + (f"t{tasks[0]['id']}-" if only_some else "") + gitops.slug(goal.splitlines()[0], 30) + (f"-part{part}" if part > 1 else ""))
             exists = gitops.run(["rev-parse", "--verify", "-q", f"origin/{name}"], d, check=False)
             local = gitops.run(["rev-parse", "--verify", "-q", name], d, check=False)
             ahead = gitops.run(["log", "--oneline", f"origin/{stack_on}..{name}"], d, check=False) if local else ""
@@ -540,6 +544,10 @@ class Engine(ShipMixin):
             rep.event("pr", f"Pull request !{pr['pullRequestId']} into {parent} ({lines} changed lines). Reviewers: {', '.join(self.cfg.reviewers)}", url=url, branch=branch, lines=str(lines))
             group = []
 
+        if fix:
+            cur = self.az.find_pr_from(repo["id"], project, fix)
+            if cur:
+                parent = str(cur["targetRefName"]).removeprefix("refs/heads/")
         branch = open_branch(parent)
         pushed = gitops.run(["rev-parse", "--verify", "-q", f"origin/{branch}"], d, check=False)
         already = set(re.findall(r"^#(\d+) ", gitops.run(["log", "--format=%s", f"origin/{branch if pushed else parent}..HEAD"], d, check=False), re.M))   # committed, not yet pushed: an earlier run was cut off
@@ -584,7 +592,7 @@ class Engine(ShipMixin):
             done_tasks.append(t)
             last = i == len(tasks) - 1
             size = gitops.changed_lines(d, parent)
-            if not last and size >= PR_LIMIT:  # keep each pull request small: raise this one, then stack the next part on it
+            if not last and size >= PR_LIMIT and not fix:  # keep each pull request small: raise this one, then stack the next part on it
                 raise_pr(False)
                 part += 1
                 parent = branch

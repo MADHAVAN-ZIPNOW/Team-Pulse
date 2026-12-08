@@ -263,6 +263,11 @@ class Azdo:
                                                                                           "searchCriteria.targetRefName": f"refs/heads/{target}"}))["value"]
         return v[0] if v else None
 
+    def find_pr_from(self, repo_id: str, project: str, source: str) -> dict[str, Any] | None:
+        """The open pull request of this branch, whatever it targets."""
+        v = self.call("GET", self.u(project, f"git/repositories/{repo_id}/pullrequests", **{"searchCriteria.status": "active", "searchCriteria.sourceRefName": f"refs/heads/{source}"}))["value"]
+        return v[0] if v else None
+
     # ---- pull requests ----
     def create_pr(self, repo_id: str, project: str, source: str, target: str, title: str, description: str, reviewer_ids: list[str], work_item_ids: list[int]) -> dict[str, Any]:
         body = {

@@ -280,3 +280,28 @@ def test_a_failed_fix_job_is_sent_again_up_to_three_times():
     states[cur] = "failed"
     assert asyncio.run(d.claude_refix("App")) == 0 and not d.st["App"]["claude"]["fixmeta"]   # gave up after 3
     assert first
+
+
+def test_fix_job_continues_the_reviewed_branch_and_old_jobs_are_read_from_their_text():
+    d = Dev()
+    task = {"id": 2194, "title": "t", "done": "d"}
+    asyncio.run(d.claude_fix("App", "feature/2194-x", task, [{"id": 5, "new": True}]))
+    assert d.jobs.made[0][2]["fixbranch"] == "feature/2194-x"
+    d2 = Dev()
+    states = {"old": "failed"}
+
+    async def get(jid):
+        return {"state": states.get(jid, "working"), "events": [], "created": 9e12, "text": "Fix the TeamPulse sub-tasks 9 of PBI #2194 on the branch feature/2194-y of app-repo (project P), then update.",
+                "meta": {"pbi": "2194", "tasks": "9", "own": "yes", "repo": "app-repo", "key": "P:2194:fix:9", "approved": "yes"}}
+    d2.jobs.get = get
+    d2.st["App"] = {"claude": {"jobs": {}, "commented": [], "approved": [], "deploy": "", "fixes": ["old"]}}
+    assert asyncio.run(d2.claude_refix("App")) == 1
+    assert d2.jobs.made[0][2]["fixbranch"] == "feature/2194-y" and d2.jobs.made[0][2]["key"].endswith(":r1")
+
+
+def test_clean_task_asks_again_when_its_pull_request_appears_later():
+    d = Dev()
+    d.st["App"] = {"tasks": {"2194": {"stage": "may-pr-develop", "status": "DONE", "branch": "feature/1-x"}}, "items": {}}
+    d.plan_items = lambda app: []
+    asyncio.run(d.claude_drive("App"))
+    assert d.sent and "approve pull request" in d.sent[0][2]

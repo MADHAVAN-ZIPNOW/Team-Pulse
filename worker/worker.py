@@ -135,7 +135,9 @@ def main() -> int:
         except AzdoError as exc:
             print("Azure DevOps:", exc, file=sys.stderr)
         except Exception as exc:  # noqa: BLE001 - the worker must keep running
-            print("problem:", type(exc).__name__, str(exc)[:200], file=sys.stderr)
+            import traceback
+            where = traceback.extract_tb(exc.__traceback__)[-3:]   # where it happened (file:line), so a repeated problem can be found
+            print("problem:", type(exc).__name__, str(exc)[:200], "at", " <- ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(where)), file=sys.stderr)
         time.sleep(EVERY)
 
 
