@@ -352,6 +352,19 @@ async def worker_ping(request: Request, name: str = "worker", user: str = "") ->
     return {"status": "ok", "enabled": st.enabled(user)}
 
 
+class AdoTokenBody(BaseModel):
+    token: str
+
+
+@router.post("/worker/ado-token", dependencies=[Depends(_worker)])
+async def worker_ado_token(request: Request, body: AdoTokenBody) -> dict[str, Any]:
+    """The worker PC is signed in to Azure with the admin's own account. It hands that short-lived Azure DevOps token to TeamPulse (memory only, never stored or shown), so TeamPulse
+    can keep reviewing and merging while nobody has the page open and after Render restarted."""
+    import time as _t
+    request.app.state.worker_ado = (body.token.strip(), _t.time())
+    return {"ok": True}
+
+
 @router.post("/worker/jobs", status_code=201, dependencies=[Depends(_worker)])
 async def worker_create(request: Request, body: WorkerJobBody) -> dict[str, Any]:
     """The sprint watcher on the PC found a new PBI. A PBI that already has a job is not queued again."""

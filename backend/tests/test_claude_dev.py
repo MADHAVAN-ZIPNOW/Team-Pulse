@@ -304,3 +304,12 @@ def test_clean_task_asks_again_when_its_pull_request_appears_later():
     d.plan_items = lambda app: []
     asyncio.run(d.claude_drive("App"))
     assert d.merged == [("feature/1-x", "development")] and d.sent and "approved and merged" in d.sent[0][2]
+
+
+def test_worker_hands_its_azure_token_to_the_server():
+    import asyncio as _a
+    from types import SimpleNamespace
+    from app.routes import automation_routes as ar
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    assert _a.run(ar.worker_ado_token(req, ar.AdoTokenBody(token=" abc "))) == {"ok": True}
+    assert req.app.state.worker_ado[0] == "abc"

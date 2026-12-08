@@ -119,7 +119,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async def _ado_token() -> str:
         try:
             return await _az_token(None)
-        except Exception:  # noqa: BLE001 - no az CLI here (Render): use the admin's own Microsoft sign-in, the one the page is open with
+        except Exception:  # noqa: BLE001 - no az CLI here (Render): the worker PC's Azure token, else the admin's own Microsoft sign-in (the one the page is open with)
+            import time as _time
+            relay = getattr(app.state, "worker_ado", None)
+            if relay and _time.time() - relay[1] < 50 * 60:   # a token lives about an hour; the worker sends a new one every 20 minutes
+                return relay[0]
             who = team_review_routes.LAST_ADMIN
             if who is None:
                 raise

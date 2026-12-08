@@ -95,6 +95,7 @@ def main() -> int:
     extra = [p.strip() for p in os.getenv("WATCH_PROJECTS", "").split(",") if p.strip()]   # normally empty: only projects Claude created are watched
     print(f"Worker {NAME} for {me} -> {server.URL}; projects Claude created are watched, old projects ({', '.join(sorted(VOICE_ONLY))}) are voice-only; project folders in {cfg.home}")
     last_watch = 0.0
+    last_token = 0.0
     stamp, changed = _code_stamp(), None
     while True:
         # A newer worker.py, engine.py, ... on disk: this is the idle point between jobs, so restart onto the new code (Windows starts the worker again within a minute).
@@ -105,6 +106,12 @@ def main() -> int:
                 return 3                          # a non-zero exit: the scheduled task restarts it
             changed = now
         try:
+            if time.time() - last_token > 20 * 60:   # TeamPulse on Render has no Azure sign-in of its own: it uses this PC's, so it works while nobody has the page open
+                try:
+                    server.call("ado-token", {"token": az.token()})
+                    last_token = time.time()
+                except (urllib.error.URLError, OSError, AzdoError):
+                    pass
             on = [u for u in people if server.ping(NAME, u)]   # people who pressed Start (each is shown "Claude online" while this PC runs)
             if not on:                     # nobody has pressed Start (or all pressed Stop): do nothing at all
                 time.sleep(EVERY)
