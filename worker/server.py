@@ -21,7 +21,11 @@ def call(path: str, body: dict | None = None, method: str = "POST") -> dict[str,
         headers={"X-Worker-Token": TOKEN, "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=60) as res:
-        return json.loads(res.read() or b"{}")
+        raw = res.read() or b"{}"
+    try:
+        return json.loads(raw)
+    except ValueError:   # the server (or a proxy in front of it) answered with something that is not JSON: say which call and what, never the token
+        raise RuntimeError(f"not JSON from {path.split('?')[0]}: {raw[:60]!r}") from None
 
 
 def reporter(job_id: str) -> Reporter:

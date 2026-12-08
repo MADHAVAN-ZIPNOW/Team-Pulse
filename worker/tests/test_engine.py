@@ -749,3 +749,19 @@ def test_no_pull_request_when_the_person_says_no_after_looking(world):
     e.handle(JOB, rep)
     assert not any(x[0] == "pr" for x in events) and finished and finished[-1][0] is False
     assert az.prs == {}                                                                                               # nothing was pushed or raised
+
+
+def test_self_review_checks_the_diff_runs_tests_and_commits_gaps(tmp_path, monkeypatch):
+    e = Engine.__new__(Engine)
+    seen = {}
+    monkeypatch.setattr(e, "_code_run", lambda prompt, d, rep: seen.setdefault("prompt", prompt) or "ok", raising=False)
+    monkeypatch.setattr(e, "tests", lambda d, ch: (True, "passed"), raising=False)
+    monkeypatch.setattr(gitops, "run", lambda args, cwd, env=None, check=True: " M app.js" if args[0] == "status" else "")
+    monkeypatch.setattr(gitops, "commit_all", lambda d, msg: "abc1234")
+    events = []
+
+    class Rep:
+        def event(self, kind, text, **m): events.append((kind, text))
+    e.self_review(tmp_path, "development", "Build login", [{"id": 5, "title": "Login API", "description": "POST /login"}], Rep())
+    assert "git diff origin/development...HEAD" in seen["prompt"] and "#5 Login API" in seen["prompt"] and "environment variables" in seen["prompt"]
+    assert any(k == "commit" and "Self-review" in t for k, t in events)

@@ -547,6 +547,8 @@ class Engine(ShipMixin):
 
         def raise_pr(final: bool) -> None:
             nonlocal part, parent, branch, group
+            if self._meta.get("own") == "yes" and group:   # Claude projects: check the work against the spec first
+                self.self_review(d, parent, goal, group, rep)
             if not reviewed[0]:                     # before anything is pushed: run it, show it, and ask
                 reviewed[0] = True
                 self.local_review(job, project, repo, branch, d, goal, existing_repo, rep)
@@ -621,6 +623,38 @@ class Engine(ShipMixin):
         st = self.state()  # re-read: the watcher keeps its memory in the same file
         st[job["id"]] = {"project": project, "repo_id": repo["id"], "repo": repo["name"], "pbi": pbi, "tasks": [t["id"] for t in done_tasks], "prs": prs, "released": False, "goal": goal[:300]}
         self.save(st)
+
+    def self_review(self, d: Path, parent: str, goal: str, group: list[dict[str, Any]], rep: Reporter) -> None:
+        """A good developer checks their own work before it goes to review: Claude re-reads the sub-tasks and the diff, fixes every gap (stubs, missing tests, lint, secrets,
+        hard-coded text, wrong docs) and commits the fixes. It saves review rounds. Never fatal: if it cannot run, the pull request is raised as it is."""
+        nl = chr(10)
+        subs = nl.join(f"- #{t['id']} {t['title']}: {str(t.get('description', ''))[:400]}" for t in group) or "- (the fixes asked by the reviewer)"
+        rep.event("step", "Checking my own work against the spec before the pull request")
+        prompt = (f"You are the senior engineer who wrote this branch. Before it goes to review, check your own work like a strict reviewer. Product backlog item: {goal[:1200]}{nl}"
+                  f"The sub-tasks this branch must deliver:{nl}{subs}{nl}"
+                  f"Run `git diff origin/{parent}...HEAD --stat` and read the changed files. For every sub-task confirm that its text is met completely in the code, not as a stub or a placeholder. Check: "
+                  "tests exist for the new behaviour and pass; lint passes; every setting comes from environment variables with no fallback literal and no secret in the repo; every user-visible text is in the "
+                  "localization files; the README and docs match what the code does; no TODO, lorem ipsum or fake data; the rules below are kept. Fix every gap you find in this branch now, with small correct changes. "
+                  f"Do not commit. Do not start any other task.{nl}" + RULES_PRO + RULES + FINISH)
+        try:
+            self._code_run(prompt, d, rep)
+            changed = []
+            for ln in gitops.run(["status", "--porcelain"], d).splitlines():
+                m = re.match(r"^\s*[MADRCU?]{1,2}\s+(.+)$", ln)
+                if m:
+                    changed.append(m.group(1).split(" -> ")[-1].strip().strip('"'))
+            if changed:
+                ok, out = self.tests(d, changed)
+                rep.event("step" if ok else "error", f"Tests after my own check: {out}")
+                sha = gitops.commit_all(d, "Self-review: close the gaps found before review")
+                if sha:
+                    rep.event("commit", f"{sha} Self-review: close the gaps found before review", sha=sha)
+            else:
+                rep.event("note", "My own check found nothing to change.")
+        except (Stopped, brain.StoppedByUser):
+            raise
+        except Exception as exc:  # noqa: BLE001 - the pull request goes on without it
+            rep.event("note", f"My own check could not run ({type(exc).__name__}); the pull request goes on.")
 
     def local_review(self, job: dict[str, Any], project: str, repo: dict[str, Any], branch: str, d: Path, goal: str, existing_repo: bool, rep: Reporter) -> None:
         """The work is coded and committed on the local branch, but nothing is pushed yet. Claude runs it on localhost, gives the link, and asks: shall I raise the
