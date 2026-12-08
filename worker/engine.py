@@ -513,7 +513,12 @@ class Engine(ShipMixin):
         def open_branch(stack_on: str) -> str:
             name = f"feature/{pbi}-" + (f"t{tasks[0]['id']}-" if only_some else "") + gitops.slug(goal.splitlines()[0], 30) + (f"-part{part}" if part > 1 else "")
             exists = gitops.run(["rev-parse", "--verify", "-q", f"origin/{name}"], d, check=False)
-            gitops.run(["checkout", "-q", "-B", name, f"origin/{name if exists else stack_on}"], d)  # a branch already on the server is continued, never replaced
+            local = gitops.run(["rev-parse", "--verify", "-q", name], d, check=False)
+            ahead = gitops.run(["log", "--oneline", f"origin/{stack_on}..{name}"], d, check=False) if local else ""
+            if not exists and local and ahead:   # an earlier run was cut off: its committed (not yet pushed) sub-tasks stay, and the work continues after them
+                gitops.run(["checkout", "-q", name], d)
+            else:
+                gitops.run(["checkout", "-q", "-B", name, f"origin/{name if exists else stack_on}"], d)  # a branch already on the server is continued, never replaced
             gitops.guard(d)
             rep.event("step", f"Working on branch {name} (from {stack_on})", branch=name)
             return name
@@ -536,9 +541,16 @@ class Engine(ShipMixin):
             group = []
 
         branch = open_branch(parent)
+        pushed = gitops.run(["rev-parse", "--verify", "-q", f"origin/{branch}"], d, check=False)
+        already = set(re.findall(r"^#(\d+) ", gitops.run(["log", "--format=%s", f"origin/{branch if pushed else parent}..HEAD"], d, check=False), re.M))   # committed, not yet pushed: an earlier run was cut off
         for i, t in enumerate(tasks):
             if self._stopped():
                 raise Stopped()
+            if str(t["id"]) in already:
+                rep.event("step", f"Sub-task #{t['id']} is already committed on this branch: continuing after it ({t['title'][:60]})")
+                group.append(t)
+                done_tasks.append(t)
+                continue
             t0 = time.time()
             self.az.set_state(t["id"], ACTIVE)
             rep.event("step", f"Sub-task #{t['id']} started: {t['title']}")
