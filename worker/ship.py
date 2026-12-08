@@ -220,8 +220,9 @@ class ShipMixin:
         st.setdefault("_github", {})[name] = {**(rec or {}), "url": repo["url"], "clone": repo["clone"], "dir": str(d), "t": time.time()}
         st["_github_last"] = name
         self.save(st)
-        if (d / "pubspec.yaml").is_file():   # a Flutter project: also a signed-with-debug-key release APK for phones, attached to a GitHub release
-            self._apk(d, repo, name, gh, rep)
+        fdir = next((c.parent for c in [d / "pubspec.yaml", *sorted(d.glob("*/pubspec.yaml"))] if c.is_file()), None)   # the Flutter app may sit in a sub-folder such as mobile/
+        if fdir is not None:   # a Flutter project: also a signed-with-debug-key release APK for phones, attached to a GitHub release
+            self._apk(fdir, repo, name, gh, rep)
         self.ship_deploy(name, {"text": ""}, rep)
 
     def _apk(self, d: Path, repo: dict[str, str], name: str, gh: Github, rep: Any) -> None:
