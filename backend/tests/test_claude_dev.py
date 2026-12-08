@@ -42,13 +42,12 @@ def test_branch_name_is_development():
     assert cd.branch_name("refs/heads/develop") == "development" == cd.branch_name("development")
 
 
-def test_clean_review_asks_admin_once_then_approve_merges():
+def test_clean_review_is_approved_and_merged_by_teampulse_itself():
     d = Dev()
-    assert asyncio.run(d.claude_ask("App", "feature/1-x", "development")) == "asked"
-    assert asyncio.run(d.claude_ask("App", "feature/1-x", "development")) == "already-asked"
-    assert len(d.sent) == 1 and d.merged == []
-    assert asyncio.run(d.claude_approve("App", 7)) == "merged"
-    assert d.merged == [("feature/1-x", "development")] and asyncio.run(d.claude_approve("App", 7)) == "unknown"
+    d.st["App"] = {"claude": {"jobs": {}, "commented": [], "approved": [], "deploy": ""}}
+    assert asyncio.run(d.claude_ask("App", "feature/1-x", "development")) == "merged"
+    assert d.merged == [("feature/1-x", "development")] and len(d.sent) == 1 and "approved and merged" in d.sent[0][2]
+    assert asyncio.run(d.claude_ask("App", "feature/1-x", "development")) in ("already-asked", "merged")
 
 
 def test_new_subtasks_go_to_the_worker_with_the_repo():
@@ -186,7 +185,7 @@ def test_worker_setup_commit_is_not_a_direct_push(tmp_path):
     assert not any("aaaaaaaa" in x for x in out)
 
 
-def test_stuck_or_failed_jobs_are_sent_again_up_to_three_times(tmp_path):
+def test_stuck_or_failed_jobs_are_sent_again_up_to_six_times(tmp_path):
     import time
     from tests.test_team_review import make
     t, m = make(tmp_path, live=True)
@@ -214,9 +213,9 @@ def test_stuck_or_failed_jobs_are_sent_again_up_to_three_times(tmp_path):
     asyncio.run(t.claude_drive("Farm"))
     assert len(t.jobs.made) == 2 and t.jobs.made[1][2]["key"].endswith(":r1") and t.jobs.finished == "j1"
     t.jobs.state = "failed"
-    for _ in range(4):
+    for _ in range(8):
         asyncio.run(t.claude_drive("Farm"))
-    assert len(t.jobs.made) == 4                              # 1 first + 3 retries, then it stops
+    assert len(t.jobs.made) == 7                              # 1 first + 6 retries, then it stops
     assert len([x for x in m.sent if "could not finish" in x[0]]) == 1
 
 
@@ -260,7 +259,7 @@ def test_worker_skips_the_localhost_question_for_claude_projects():
     assert 'self._meta.get("own") == "yes":' in src.split("def local_review", 1)[1][:900]
 
 
-def test_a_failed_fix_job_is_sent_again_up_to_three_times():
+def test_a_failed_fix_job_is_sent_again_up_to_six_times():
     d = Dev()
     states = {}
 
@@ -271,14 +270,14 @@ def test_a_failed_fix_job_is_sent_again_up_to_three_times():
     asyncio.run(d.claude_fix("App", "feature/2194-x", task, [{"id": 5, "new": True}]))
     first = d.st["App"]["claude"]["fixes"][0]
     assert len(d.jobs.made) == 1 and asyncio.run(d.claude_refix("App")) == 0      # still working: nothing is re-sent
-    for n in (1, 2, 3):
+    for n in (1, 2, 3, 4, 5, 6):
         cur = list(d.st["App"]["claude"]["fixmeta"])[0]
         states[cur] = "failed"
         assert asyncio.run(d.claude_refix("App")) == 1
         assert d.jobs.made[-1][2]["key"].endswith(f":r{n}")
     cur = list(d.st["App"]["claude"]["fixmeta"])[0]
     states[cur] = "failed"
-    assert asyncio.run(d.claude_refix("App")) == 0 and not d.st["App"]["claude"]["fixmeta"]   # gave up after 3
+    assert asyncio.run(d.claude_refix("App")) == 0 and not d.st["App"]["claude"]["fixmeta"]   # gave up after 6
     assert first
 
 
@@ -304,4 +303,4 @@ def test_clean_task_asks_again_when_its_pull_request_appears_later():
     d.st["App"] = {"tasks": {"2194": {"stage": "may-pr-develop", "status": "DONE", "branch": "feature/1-x"}}, "items": {}}
     d.plan_items = lambda app: []
     asyncio.run(d.claude_drive("App"))
-    assert d.sent and "approve pull request" in d.sent[0][2]
+    assert d.merged == [("feature/1-x", "development")] and d.sent and "approved and merged" in d.sent[0][2]

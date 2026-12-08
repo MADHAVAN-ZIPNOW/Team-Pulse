@@ -144,14 +144,19 @@ class Engine(ShipMixin):
             st["_owned"].append(project)
             self.save(st)
 
+    def reviewer_names(self) -> list[str]:
+        """Claude's own projects: the person who owns the project is the reviewer. Other projects keep the configured reviewers."""
+        return [self._who] if self._meta.get("own") == "yes" and self._who else list(self.cfg.reviewers)
+
     def reviewer_ids(self) -> list[str]:
-        if self._reviewers is None:
+        names = self.reviewer_names()
+        if self._reviewers is None or getattr(self, "_reviewers_for", None) != names:
             ids = []
-            for name in self.cfg.reviewers:
+            for name in names:
                 p = self.az.find_person(name)
                 if p:
                     ids.append(p["id"])
-            self._reviewers = ids
+            self._reviewers, self._reviewers_for = ids, names
         return self._reviewers
 
     # ---- a job from start to its first pull request ----
@@ -335,7 +340,7 @@ class Engine(ShipMixin):
         where = f'in the existing repo "{repo["name"]}"' if repo else f'in a NEW repo "{new_name}"'
         pbi = f'use the existing PBI #{pbi_id} "{pbi_title}"' if pbi_id else f'create a new PBI "{pbi_title}" in the backlog (not in the sprint)'
         subs = "; ".join(t["title"] for t in tasks[:8])
-        who = " and ".join(self.cfg.reviewers) or "the reviewers"
+        who = " and ".join(self.reviewer_names()) or "the reviewers"
         return (f"In {project} I will {pbi}, with {len(tasks)} sub-tasks ({subs}). I will work {where} on a new feature branch and open a pull request into development for {who}. "
                 f"I will not change main or development. Nothing in {project} changes until you approve.")
 
@@ -487,8 +492,19 @@ class Engine(ShipMixin):
             gitops.run(["clone", "-q", repo["remoteUrl"], str(d)], d.parent, env)
             rep.event("step", f"Project folder: {d}")
         else:
-            if gitops.run(["status", "--porcelain"], d):
-                if gitops.is_feature(gitops.current(d)):   # Claude's own unfinished work from a stopped or failed run: start clean
+            try:
+                dirty = gitops.run(["status", "--porcelain"], d)
+            except gitops.GitError as exc:
+                if "packed-refs" not in str(exc):
+                    raise
+                broken = d / ".git" / "packed-refs"   # the PC went off while git wrote its branch list: set it aside and fetch everything again
+                broken.replace(broken.with_name("packed-refs.broken"))
+                gitops.run(["fetch", "-q", "origin"], d, env)
+                gitops.run(["checkout", "-q", "-f", "--detach", "origin/development"], d, check=False)
+                rep.event("note", "The local branch list was damaged (the PC was switched off while git wrote it). Repaired it and fetched again.")
+                dirty = gitops.run(["status", "--porcelain"], d)
+            if dirty:
+                if gitops.is_feature(gitops.current(d)) or self._meta.get("own") == "yes":   # Claude's own work and project: whatever an earlier run left is thrown away   # Claude's own unfinished work from a stopped or failed run: start clean
                     gitops.abort_merge(d)
                     gitops.run(["reset", "--hard"], d, check=False)
                     gitops.run(["clean", "-fd"], d, check=False)
@@ -541,7 +557,7 @@ class Engine(ShipMixin):
                                    self.describe(d, parent, goal, group, lines, pbi, part, prs), self.reviewer_ids(), [pbi])
             url = self.az.pr_url(project, repo["name"], pr["pullRequestId"])
             prs.append({"id": pr["pullRequestId"], "source": branch, "target": parent, "created": time.time(), "stage": "dev", "lines": lines, "url": url, "threads": []})
-            rep.event("pr", f"Pull request !{pr['pullRequestId']} into {parent} ({lines} changed lines). Reviewers: {', '.join(self.cfg.reviewers)}", url=url, branch=branch, lines=str(lines))
+            rep.event("pr", f"Pull request !{pr['pullRequestId']} into {parent} ({lines} changed lines). Reviewers: {', '.join(self.reviewer_names())}", url=url, branch=branch, lines=str(lines))
             group = []
 
         if fix:
@@ -878,7 +894,7 @@ class Engine(ShipMixin):
                                            self.reviewer_ids(), [rec["pbi"]])
                     url = self.az.pr_url(project, rec["repo"], pr["pullRequestId"])
                     rec["prs"].append({"id": pr["pullRequestId"], "source": "development", "target": default, "created": time.time(), "stage": "release", "lines": 0, "url": url, "threads": []})
-                    rep.event("pr", f"Release pull request !{pr['pullRequestId']} development into {default}. Reviewers: {', '.join(self.cfg.reviewers)}", url=url)
+                    rep.event("pr", f"Release pull request !{pr['pullRequestId']} development into {default}. Reviewers: {', '.join(self.reviewer_names())}", url=url)
                     rec["released"] = True
                     changed = True
             else:

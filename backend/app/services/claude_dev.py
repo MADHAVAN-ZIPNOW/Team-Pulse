@@ -138,7 +138,7 @@ class ClaudeDevMixin:
         if not (state in ("failed", "cancelled") or stale):
             return False
         tries = cl.setdefault("attempts", {})
-        if int(tries.get(n, 0)) >= 3:
+        if int(tries.get(n, 0)) >= 6:
             if not cl.get("gave_up_" + n):
                 from .team_review import MANAGER
                 why = next((str(e.get("text", "")) for e in reversed(events) if e.get("kind") in ("error", "done")), state)
@@ -244,7 +244,7 @@ class ClaudeDevMixin:
                     meta_all.pop(jid, None)   # finished: nothing more to do
                 continue
             meta_all.pop(jid, None)
-            if int(rec.get("tries", 0)) >= 3:
+            if int(rec.get("tries", 0)) >= 6:
                 continue
             if stale:
                 try:
@@ -266,20 +266,19 @@ class ClaudeDevMixin:
 
     # -- 3. a clean review: the admin is asked, and merges with one click --------------------------------------------------
     async def claude_ask(self, app: str, src: str, tgt: str) -> str:
+        """The admin gave TeamPulse full control over Claude's pull requests: a clean pull request is approved and merged here, and the admin gets a note."""
         pr = await self._active_pr(app, src, tgt)
         if pr is None:
             return "no-pr"
         cl, pid = self._cl(app), int(pr["pullRequestId"])
-        pend = cl.setdefault("pending", {})
-        if str(pid) in pend or pid in cl["approved"]:
+        if pid in cl["approved"]:
             return "already-asked"
-        pend[str(pid)] = {"src": branch_name(src), "tgt": branch_name(tgt), "title": pr.get("title", "")}
-        self.save()  # type: ignore[attr-defined]
-        from .team_review import MANAGER
-        await self._deliver("approval", app, f"[TeamPulse] {app}: approve pull request !{pid}?",  # type: ignore[attr-defined]
-                            f"<p>TeamPulse reviewed Claude's pull request <b>!{pid}</b> ({branch_name(src)} to {branch_name(tgt)}) and it is clean.</p>"
-                            "<p>Open Team Reviews and press <b>Approve</b>; TeamPulse then approves and merges it.</p>", [MANAGER], force=True)
-        return "asked"
+        r = await self.claude_merge(app, src, tgt)
+        if r == "merged":
+            from .team_review import MANAGER
+            await self._deliver("approval", app, f"[TeamPulse] {app}: pull request !{pid} approved and merged",  # type: ignore[attr-defined]
+                                f"<p>TeamPulse reviewed Claude's pull request <b>!{pid}</b> ({branch_name(src)} to {branch_name(tgt)}), found it clean, approved it and merged it. Nothing is needed from you.</p>", [MANAGER], force=True)
+        return "merged" if r == "merged" else r
 
     async def claude_approve(self, app: str, pid: int) -> str:
         """The admin said yes: approve and merge that pull request."""
