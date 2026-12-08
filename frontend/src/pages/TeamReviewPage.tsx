@@ -80,6 +80,7 @@ export function TeamReviewPage() {
   const [mailPage, setMailPage] = useState(0);
   const [view, setView] = useState<TeamOutbox | null>(null);
   const [error, setError] = useState("");
+  const [seenDone, setSeenDone] = useState<string>(() => localStorage.getItem("tp-done-seen") ?? "");
 
   const load = () => api.teamStatus().then((d) => { setSt(d); setError(""); }).catch((e) => setError(e instanceof Error ? e.message : "Could not load"));
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t); }, []);
@@ -216,6 +217,24 @@ export function TeamReviewPage() {
       )}
 
       {adding && <AddForm onClose={() => setAdding(false)} onDone={(m) => { setAdding(false); setMsg(m); load(); }} />}
+      {p?.ai && p.deployLinks && seenDone !== `${name}:${p.deployLinks.id}` && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-6">
+          <div className="w-full max-w-[560px] rounded-lg bg-white p-6 shadow-xl">
+            <div className="mb-3 text-[18px] font-semibold">{p.deployLinks.state === "done" ? `${name} is done and deployed` : `${name}: the deploy did not finish`}</div>
+            {p.deployLinks.state === "done" ? (
+              <div className="space-y-2 text-[13px]">
+                {p.deployLinks.live && <div><b>Live app:</b> <a className="text-[#0078d4] underline" href={p.deployLinks.live} target="_blank" rel="noreferrer">{p.deployLinks.live}</a></div>}
+                {p.deployLinks.github && <div><b>GitHub:</b> <a className="text-[#0078d4] underline" href={p.deployLinks.github} target="_blank" rel="noreferrer">{p.deployLinks.github}</a></div>}
+                {p.deployLinks.apk && <div><b>Android APK (download on the phone):</b> <a className="text-[#0078d4] underline" href={p.deployLinks.apk} target="_blank" rel="noreferrer">{p.deployLinks.apk}</a></div>}
+                <div className="text-[12px] text-[#605e5c]">The same links were mailed to you.</div>
+              </div>
+            ) : (
+              <div className="space-y-2 text-[13px]"><div>{p.deployLinks.note}</div>{p.deployLinks.github && <div><b>GitHub:</b> <a className="text-[#0078d4] underline" href={p.deployLinks.github} target="_blank" rel="noreferrer">{p.deployLinks.github}</a></div>}</div>
+            )}
+            <div className="mt-4 text-right"><button className={primary} onClick={() => { const k = `${name}:${p.deployLinks?.id}`; localStorage.setItem("tp-done-seen", k); setSeenDone(k); }}>Close</button></div>
+          </div>
+        </div>
+      )}
       {view && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-6" onClick={() => setView(null)}>
           <div className="flex h-full max-h-[640px] w-full max-w-[860px] flex-col rounded-lg bg-white p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>

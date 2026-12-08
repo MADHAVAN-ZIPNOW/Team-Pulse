@@ -365,6 +365,7 @@ class ClaudeDevMixin:
             subject = f"[TeamPulse] {app}: deploy failed"
         await self._deliver("approval", app, subject, body, [MANAGER], force=True)  # type: ignore[attr-defined]
         cl["deploy_mailed"] = True
+        cl["links"] = {"state": job["state"], "github": git, "live": live, "apk": apk, "note": last[:300], "id": str(jid)}   # the Team Reviews page shows them in a pop-up
         self.save()  # type: ignore[attr-defined]
         return job["state"]
 

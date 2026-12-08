@@ -1296,7 +1296,7 @@ class TeamReview(ClaudeDevMixin):
             apps[app] = {"owner": cfg["owner"], "email": cfg["email"], "repo": cfg["repo"], "repoUrl": self.repo_url(app), "builtIn": bool(cfg.get("builtIn")),
                          "weeks": cfg.get("weeks", 4), "endDate": self._end_date(app).strftime("%Y-%m-%d"), "started": st["started"], "scores": st["scores"][-10:], "branches": len(st["heads"]),
                          "items": st["items"], "violations": st["violations"][-5:], "busy": app in self.busy, "plan": self.plan_items(app),
-                         "ai": bool(cfg.get("ai")), "changes": [{"kind": c.get("kind", "Other"), "title": c.get("title", ""), "text": c.get("text", ""), "ts": c.get("ts", 0), "hours": c.get("hours", 0)} for c in (cfg.get("changes") or [])], "hours": cfg.get("hours", 0), "hoursLeft": self.hours_left(app), "approvals": [{"pr": int(k), **v} for k, v in ((st.get("claude") or {}).get("pending") or {}).items()], "deploy": (st.get("claude") or {}).get("deploy", "")}
+                         "ai": bool(cfg.get("ai")), "changes": [{"kind": c.get("kind", "Other"), "title": c.get("title", ""), "text": c.get("text", ""), "ts": c.get("ts", 0), "hours": c.get("hours", 0)} for c in (cfg.get("changes") or [])], "hours": cfg.get("hours", 0), "hoursLeft": self.hours_left(app), "approvals": [{"pr": int(k), **v} for k, v in ((st.get("claude") or {}).get("pending") or {}).items()], "deploy": (st.get("claude") or {}).get("deploy", ""), "deployLinks": (st.get("claude") or {}).get("links")}
         return {"live": self.live, "manager": MANAGER, "apps": apps,
                 "outbox": [{k: v for k, v in o.items() if k != "html"} | {"preview": o["html"][:30000]} for o in self.state["outbox"][:15]]}
 
