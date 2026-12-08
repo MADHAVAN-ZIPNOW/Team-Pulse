@@ -744,7 +744,8 @@ class TeamReview(ClaudeDevMixin):
             if who and who not in allowed:
                 out.append(f"Commit {sha} in {app} was made by {who}, not by its owner {self.apps[app]['owner']}.")
             br = branch_name(branch)
-            if br in ("main", "development") and len(c.get("parents") or []) <= 1 and who != MANAGER and c.get("commitId") not in self._app(app).get("merged", []):
+            setup = self.is_ai(app) and who == "noreply@anthropic.com" and not c.get("parents")   # the worker creating main and development (the first README commit) is not a direct push
+            if br in ("main", "development") and len(c.get("parents") or []) <= 1 and who != MANAGER and not setup and c.get("commitId") not in self._app(app).get("merged", []):
                 out.append(f"Commit {sha} went straight to {br} (a direct push, not through a Pull Request). Nothing may go to development or main without TeamPulse's confirmation.")
         return out
 

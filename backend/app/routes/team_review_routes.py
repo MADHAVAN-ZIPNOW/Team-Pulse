@@ -140,6 +140,17 @@ async def approve_pr(name: str, pr: int, request: Request, session: Annotated[Se
     return {"ok": True, "result": r}
 
 
+@router.post("/projects/{name}/restart", dependencies=[Depends(require_same_origin)])
+async def restart_claude(name: str, request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict:
+    """Closes Claude's stuck job for this project and sends the work to the worker again."""
+    _admin(session, settings)
+    t = request.app.state.team_review
+    if name not in t.apps or not t.is_ai(name):
+        raise HTTPException(status_code=404, detail="Not a Claude project.")
+    r = await t.claude_restart(name)
+    return {"ok": True, **{k: v for k, v in r.items() if k in ("closed", "queued", "reason", "waiting_for")}}
+
+
 class ChangeBody(BaseModel):
     text: str
     hours: float = 0

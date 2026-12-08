@@ -32,6 +32,11 @@ class JobQueue:
         res.raise_for_status()
         return res.json()
 
+    async def finish(self, jid: str, text: str) -> None:
+        """Marks a job that can never finish (the worker was cut off) as failed, so it is not stuck on 'working' for ever."""
+        res = await self._http.post(f"{self._base}/api/automation/worker/jobs/{jid}/finish", headers={"X-Worker-Token": self._token}, json={"ok": False, "text": text}, timeout=30)
+        res.raise_for_status()
+
     async def get(self, jid: str) -> dict[str, Any]:
         res = await self._http.get(f"{self._base}/api/automation/worker/jobs/{jid}", headers={"X-Worker-Token": self._token}, timeout=30)
         res.raise_for_status()
@@ -69,18 +74,83 @@ class ClaudeDevMixin:
             if (st.get("tasks", {}).get(str(item["id"])) or {}).get("stage") == "complete":
                 continue
             if cl["jobs"].get(n):  # this one is already with the worker: nothing else starts until it is merged to main
-                return {"app": app, "queued": None, "waiting_for": item["id"]}
+                if await self._job_dead(app, n):
+                    cl["jobs"].pop(n, None)   # the job failed or was cut off: it is sent again below
+                else:
+                    return {"app": app, "queued": None, "waiting_for": item["id"]}
             left = self.hours_left(app)  # type: ignore[attr-defined]
             clock = f"\nTime: the admin gave this project {self.apps[app].get('hours')} hours in all and {max(left, 0)} hours are left. Finish this item well inside that time; keep it small and working." if left is not None else ""
             spec = (self.apps[app].get("specText") or "")[:2500]  # type: ignore[attr-defined]
             text = (f"Work on PBI #{item['id']}: {item['title']}. Repository: {self.apps[app]['repo']} (project {PROJECT}). "  # type: ignore[attr-defined]
                     f"Acceptance: {it['acceptance']}\nCreate its sub-tasks, build it on a feature branch named feature/{item['id']}-<short-name>, and open a pull request into development.\n"
                     f"{clock}\nProject spec:\n{spec}")[:3000]
-            job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse", "approved": "yes"})
+            job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse" + (f":r{cl.get('attempts', {}).get(n, 0) + cl.get('restarts', {}).get(n, 0)}" if cl.get("attempts", {}).get(n, 0) + cl.get("restarts", {}).get(n, 0) else ""), "approved": "yes"})
             cl["jobs"][n] = job.get("id", "")
             self.save()  # type: ignore[attr-defined]
             return {"app": app, "queued": item["id"], "job": job.get("id")}
         return {"app": app, "queued": None, "reason": "every task is complete"}
+
+    async def claude_restart(self, app: str) -> dict[str, Any]:
+        """The admin pressed Restart: every job still open for an unfinished item is closed as failed, the retry counters are cleared, and the next work item is sent again now."""
+        if not self.is_ai(app):
+            return {"app": app, "restarted": False}
+        st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
+        closed = 0
+        for it in self.plan_items(app):  # type: ignore[attr-defined]
+            n = str(it["n"])
+            item = st["items"].get(n) or {}
+            if (st.get("tasks", {}).get(str(item.get("id"))) or {}).get("stage") == "complete":
+                continue
+            jid = cl["jobs"].pop(n, None)
+            if jid:
+                cl.setdefault("restarts", {})[n] = int(cl.get("restarts", {}).get(n, 0)) + 1   # a new job key: the server would otherwise answer "duplicate" with the old job
+            if jid and self.jobs:
+                try:
+                    await self.jobs.finish(jid, "Restarted by the admin from TeamPulse.")
+                except Exception:  # noqa: BLE001 - already finished or the server is asleep
+                    pass
+                closed += 1
+        cl["attempts"] = {}
+        for k in [k for k in cl if k.startswith("gave_up_")]:
+            cl.pop(k, None)
+        self.save()  # type: ignore[attr-defined]
+        out = await self.claude_drive(app)
+        return {"app": app, "restarted": True, "closed": closed, **out}
+
+    STALE_SECONDS = 2400    # a working job with no step for 40 minutes was cut off (a coding step is at most 25 minutes)
+
+    async def _job_dead(self, app: str, n: str) -> bool:
+        """True when the job TeamPulse gave the worker for item n has failed, was cancelled, or is stuck (the PC was turned off). It is then sent again, up to 3 times."""
+        import time
+        cl = self._cl(app)
+        try:
+            job = await self.jobs.get(cl["jobs"][n])  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001 - server asleep or busy: try again at the next check
+            return False
+        events = job.get("events") or []
+        last = max([float(e.get("t") or 0) for e in events] + [float(job.get("created") or 0)])
+        state = job.get("state")
+        stale = state in ("working", "queued") and last and time.time() - last > self.STALE_SECONDS
+        if not (state in ("failed", "cancelled") or stale):
+            return False
+        tries = cl.setdefault("attempts", {})
+        if int(tries.get(n, 0)) >= 3:
+            if not cl.get("gave_up_" + n):
+                from .team_review import MANAGER
+                why = next((str(e.get("text", "")) for e in reversed(events) if e.get("kind") in ("error", "done")), state)
+                await self._deliver("approval", app, f"[TeamPulse] {app}: Claude's worker could not finish item {n}",  # type: ignore[attr-defined]
+                                    f"<p>The worker tried 3 times and did not finish item {n} of <b>{app}</b>.</p><p>Last message: {why[:300]}</p><p>Please look at the Automation tab.</p>", [MANAGER], force=True)
+                cl["gave_up_" + n] = True
+                self.save()  # type: ignore[attr-defined]
+            return False   # stays with the failed job: nothing new starts
+        tries[n] = int(tries.get(n, 0)) + 1
+        if stale:
+            try:
+                await self.jobs.finish(cl["jobs"][n], "TeamPulse: this job was cut off (the PC was off), so it is sent again.")  # type: ignore[union-attr]
+            except Exception:  # noqa: BLE001
+                pass
+        self.save()  # type: ignore[attr-defined]
+        return True
 
     def _by(self) -> str:
         from .team_review import MANAGER

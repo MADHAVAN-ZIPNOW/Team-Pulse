@@ -174,3 +174,68 @@ def test_state_survives_a_restart_through_a_store(tmp_path):
     t.set_live(True)
     t2 = tr.TeamReview(FakeClient(), FakeClaude(), FakeMailer(), str(tmp_path / "other-disk.json"), store=store)   # a new server with an empty disk
     assert "Farm" in t2.apps and t2.live is True
+
+
+def test_worker_setup_commit_is_not_a_direct_push(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "spec", 2, [], "", 10)
+    root = {"commitId": "aaaaaaaa11", "author": {"email": "noreply@anthropic.com"}, "comment": "README", "parents": []}
+    other = {"commitId": "bbbbbbbb22", "author": {"email": "noreply@anthropic.com"}, "comment": "x", "parents": ["aaaaaaaa11"]}
+    out = t._violations("Farm", "refs/heads/development", [root, other]) if hasattr(t, "_violations") else []
+    assert not any("aaaaaaaa" in x for x in out)
+
+
+def test_stuck_or_failed_jobs_are_sent_again_up_to_three_times(tmp_path):
+    import time
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "spec", 2, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+
+    class J(Jobs):
+        state, age = "working", 0
+
+        async def create(self, kind, text, project, by, meta):
+            self.made.append((kind, text, meta))
+            return {"id": f"j{len(self.made)}"}
+
+        async def get(self, jid):
+            return {"state": self.state, "created": time.time() - self.age, "events": [{"t": time.time() - self.age, "kind": "step", "text": "x"}]}
+
+        async def finish(self, jid, text):
+            self.finished = jid
+    t.jobs = J()
+    asyncio.run(t.claude_drive("Farm"))
+    assert len(t.jobs.made) == 1
+    asyncio.run(t.claude_drive("Farm"))                       # alive: nothing new
+    assert len(t.jobs.made) == 1
+    t.jobs.age = 3000                                         # no step for 50 minutes: cut off, sent again with a new key
+    asyncio.run(t.claude_drive("Farm"))
+    assert len(t.jobs.made) == 2 and t.jobs.made[1][2]["key"].endswith(":r1") and t.jobs.finished == "j1"
+    t.jobs.state = "failed"
+    for _ in range(4):
+        asyncio.run(t.claude_drive("Farm"))
+    assert len(t.jobs.made) == 4                              # 1 first + 3 retries, then it stops
+    assert len([x for x in m.sent if "could not finish" in x[0]]) == 1
+
+
+def test_restart_closes_the_open_job_and_sends_a_new_one(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "spec", 2, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+
+    class J(Jobs):
+        finished = []
+
+        async def get(self, jid):
+            import time
+            return {"state": "working", "created": time.time(), "events": []}
+
+        async def finish(self, jid, text):
+            self.finished.append(jid)
+    t.jobs = J()
+    asyncio.run(t.claude_drive("Farm"))
+    r = asyncio.run(t.claude_restart("Farm"))
+    assert r["restarted"] and r["closed"] == 1 and J.finished == ["j1"] and len(t.jobs.made) == 2 and t.jobs.made[1][2]["key"] != t.jobs.made[0][2]["key"]

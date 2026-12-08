@@ -162,6 +162,7 @@ export function TeamReviewPage() {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button className={btn} disabled={busy} onClick={() => act("Review", () => api.teamPost("run", { app: name, force: true }))}>Review now</button>
+                    {p.ai && <button className={btn} disabled={busy} onClick={() => { if (window.confirm("Restart Claude's work on " + name + "? The stuck job is closed and the worker gets the work again.")) act("Restart Claude", () => api.teamPost(`projects/${encodeURIComponent(name)}/restart`, {})); }}>Restart Claude's work</button>}
                     <button className={btn} disabled={busy} onClick={() => act("Create work items", () => api.teamPost("work-items", { app: name }))}>Create work items</button>
                     <button className={btn} disabled={busy} onClick={() => { if (window.confirm(`Mail ${p.owner} their ${tasks.length} tasks (copy to you)?`)) act("Mail tasks", () => api.teamPost("task-mail", { app: name })); }}>Mail tasks to {p.owner.split(" ")[0]}</button>
                     <button className={btn} disabled={busy} onClick={() => { if (window.confirm(`Mail ${p.owner} the full description of ${name} (what the app is, features, rules, database, API, UI)? Copy to you.`)) act("Mail app brief", () => api.teamPost("brief-mail", { app: name })); }}>Mail app brief</button>
