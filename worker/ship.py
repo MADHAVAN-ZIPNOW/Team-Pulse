@@ -26,7 +26,7 @@ class ShipError(Exception):
 def _env_file(path: Path, key: str) -> str:
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
-            if line.startswith(key + "="):
+            if "=" in line and not line.lstrip().startswith("#") and line.split("=", 1)[0].strip() == key:   # a space around the name or the = does not matter
                 return line.split("=", 1)[1].strip().strip('"')
     except OSError:
         pass
@@ -53,7 +53,8 @@ def _http(method: str, url: str, headers: dict[str, str], body: dict | None = No
 
 class Github:
     def __init__(self, token: str | None = None) -> None:
-        self.token = token if token is not None else os.getenv("GITHUB_TOKEN", "")
+        here = Path(__file__).resolve().parent
+        self.token = token if token is not None else (os.getenv("GITHUB_TOKEN") or _env_file(here / ".env", "GITHUB_TOKEN") or _env_file(here.parent / ".env", "GIT_TOKEN"))
         self.owner = os.getenv("GITHUB_OWNER", "MADHAVAN-ZIPNOW")   # the team GitHub account
 
     def _h(self) -> dict[str, str]:
@@ -193,6 +194,9 @@ class ShipMixin:
     def ship_mirror(self, project: str, repo_name: str, raw_name: str, rep: Any) -> None:
         """TeamPulse's Claude projects live in Azure Repos. When every task is merged to main, copy main to a GitHub repository and deploy it (free Render plan)."""
         name = gitops.slug(raw_name or repo_name, 40)
+        for pair in os.getenv("GITHUB_REPOS", "").split(","):   # worker/.env: GITHUB_REPOS=farmerapp:farmer  (project name : the GitHub repository the admin chose for it)
+            if ":" in pair and pair.split(":", 1)[0].strip().lower() == name:
+                name = gitops.slug(pair.split(":", 1)[1].strip(), 40)
         gh = self._gh()
         repos = {r["name"].lower(): r for r in self.az.repos(project)}
         az_repo = repos.get(repo_name.lower())
@@ -257,7 +261,7 @@ class ShipMixin:
         d = Path(rec["dir"])
         if not (d / "Dockerfile").is_file():
             rep.event("step", "The project has no Dockerfile, so Claude is adding one for Render.")
-            self._code_run("Add a Dockerfile (and a .dockerignore) so this project runs on Render: it must start the app listening on the PORT environment variable. Change nothing else. Free only: nothing that costs money.", d, rep)
+            self._code_run("Add a Dockerfile (and a .dockerignore) at the root of this repository so this project runs on Render: it must start the web server listening on the PORT environment variable (if the server lives in a sub-folder such as backend/, build and run that one; a Flutter mobile app is not part of the Docker image). Change nothing else. Free only: nothing that costs money.", d, rep)
             if gitops.run(["status", "--porcelain"], d):
                 gitops.run(["add", "-A"], d)
                 gitops.run(["-c", "user.name=Claude (DTEK Automation)", "-c", "user.email=noreply@anthropic.com", "commit", "-q", "-m", "Add Dockerfile for Render\n\nCo-Authored-By: Claude <noreply@anthropic.com>"], d)

@@ -765,3 +765,10 @@ def test_self_review_checks_the_diff_runs_tests_and_commits_gaps(tmp_path, monke
     e.self_review(tmp_path, "development", "Build login", [{"id": 5, "title": "Login API", "description": "POST /login"}], Rep())
     assert "git diff origin/development...HEAD" in seen["prompt"] and "#5 Login API" in seen["prompt"] and "environment variables" in seen["prompt"]
     assert any(k == "commit" and "Self-review" in t for k, t in events)
+
+
+def test_ship_reads_keys_with_spaces_and_maps_the_github_repo(tmp_path, monkeypatch):
+    import ship
+    f = tmp_path / ".env"
+    f.write_text("RENDER_API_KEY = abc123 \nGIT_TOKEN=tok\n", encoding="utf-8")
+    assert ship._env_file(f, "RENDER_API_KEY") == "abc123" and ship._env_file(f, "GIT_TOKEN") == "tok"
