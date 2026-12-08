@@ -66,6 +66,7 @@ class ClaudeDevMixin:
         if not (self.is_ai(app) and self.live and self.jobs):  # type: ignore[attr-defined]
             return {"app": app, "queued": None, "reason": "not live, not a Claude project, or no job queue"}
         st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
+        await self.claude_refix(app)
         for it in self.plan_items(app):  # type: ignore[attr-defined]
             n = str(it["n"])
             item = st["items"].get(n) or {}
@@ -200,10 +201,62 @@ class ClaudeDevMixin:
         if not (new and task and self.jobs and self.live):
             return
         cl = self._cl(app)
-        job = await self.jobs.create("pbi", f"Fix the TeamPulse sub-tasks {', '.join(new)} of PBI #{task['id']} on the branch {branch_name(branch)} of {self.apps[app]['repo']} (project {PROJECT}), then update its pull request into development.",
-                                     PROJECT, self._by(), {"pbi": str(task["id"]), "tasks": ",".join(new), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{task['id']}:fix:{new[0]}", "approved": "yes"})
+        text = f"Fix the TeamPulse sub-tasks {', '.join(new)} of PBI #{task['id']} on the branch {branch_name(branch)} of {self.apps[app]['repo']} (project {PROJECT}), then update its pull request into development."
+        meta = {"pbi": str(task["id"]), "tasks": ",".join(new), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{task['id']}:fix:{new[0]}", "approved": "yes"}
+        job = await self.jobs.create("pbi", text, PROJECT, self._by(), meta)
         cl.setdefault("fixes", []).append(job.get("id", ""))
+        cl.setdefault("fixmeta", {})[job.get("id", "")] = {"text": text, "meta": meta, "tries": 0}   # kept so that a fix job that failed or was cut off is sent again
         self.save()  # type: ignore[attr-defined]
+
+    async def claude_refix(self, app: str) -> int:
+        """A bug-fix job that failed, was cancelled or was cut off is sent again (up to 3 times), so Claude's fixes are never silently dropped. Returns how many were re-sent."""
+        import time
+        cl = self._cl(app)  # type: ignore[attr-defined]
+        meta_all, sent = cl.get("fixmeta") or {}, 0
+        if not cl.get("fixfilled"):   # one time: the bug-fix jobs sent before this existed are taken over too
+            for jid in (cl.get("fixes") or [])[-12:]:
+                if not jid or jid in meta_all:
+                    continue
+                try:
+                    old = await self.jobs.get(jid)  # type: ignore[union-attr]
+                except Exception:  # noqa: BLE001
+                    continue
+                if old.get("text") and (old.get("meta") or {}).get("key"):
+                    meta_all[jid] = {"text": old["text"], "meta": dict(old["meta"]), "tries": 0}
+            cl["fixfilled"] = True
+        for jid, rec in list(meta_all.items()):
+            if not jid:
+                meta_all.pop(jid, None)
+                continue
+            try:
+                job = await self.jobs.get(jid)  # type: ignore[union-attr]
+            except Exception:  # noqa: BLE001 - server asleep: next check
+                continue
+            state = job.get("state")
+            events = job.get("events") or []
+            last = max([float(e.get("t") or 0) for e in events] + [float(job.get("created") or 0)])
+            stale = state in ("working", "queued") and last and time.time() - last > self.STALE_SECONDS
+            if state not in ("failed", "cancelled") and not stale:
+                if state not in ("working", "queued"):
+                    meta_all.pop(jid, None)   # finished: nothing more to do
+                continue
+            meta_all.pop(jid, None)
+            if int(rec.get("tries", 0)) >= 3:
+                continue
+            if stale:
+                try:
+                    await self.jobs.finish(jid, "TeamPulse: this job was cut off, so it is sent again.")  # type: ignore[union-attr]
+                except Exception:  # noqa: BLE001
+                    pass
+            n = int(rec.get("tries", 0)) + 1
+            meta = {**rec["meta"], "key": f"{rec['meta']['key']}:r{n}"}
+            new = await self.jobs.create("pbi", rec["text"], PROJECT, self._by(), meta)  # type: ignore[union-attr]
+            meta_all[new.get("id", "")] = {"text": rec["text"], "meta": {**rec["meta"]}, "tries": n}
+            sent += 1
+        cl["fixmeta"] = meta_all
+        if sent:
+            self.save()  # type: ignore[attr-defined]
+        return sent
 
     # -- 3. a clean review: the admin is asked, and merges with one click --------------------------------------------------
     async def claude_ask(self, app: str, src: str, tgt: str) -> str:

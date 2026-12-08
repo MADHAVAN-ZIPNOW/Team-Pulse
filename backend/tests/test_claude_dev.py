@@ -258,3 +258,25 @@ def test_worker_skips_the_localhost_question_for_claude_projects():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "worker"))
     src = (Path(__file__).resolve().parents[2] / "worker" / "engine.py").read_text(encoding="utf-8")
     assert 'self._meta.get("own") == "yes":' in src.split("def local_review", 1)[1][:900]
+
+
+def test_a_failed_fix_job_is_sent_again_up_to_three_times():
+    d = Dev()
+    states = {}
+
+    async def get(jid):
+        return {"state": states.get(jid, "working"), "events": [], "created": 9e12}
+    d.jobs.get = get
+    task = {"id": 2194, "title": "t", "done": "d"}
+    asyncio.run(d.claude_fix("App", "feature/2194-x", task, [{"id": 5, "new": True}]))
+    first = d.st["App"]["claude"]["fixes"][0]
+    assert len(d.jobs.made) == 1 and asyncio.run(d.claude_refix("App")) == 0      # still working: nothing is re-sent
+    for n in (1, 2, 3):
+        cur = list(d.st["App"]["claude"]["fixmeta"])[0]
+        states[cur] = "failed"
+        assert asyncio.run(d.claude_refix("App")) == 1
+        assert d.jobs.made[-1][2]["key"].endswith(f":r{n}")
+    cur = list(d.st["App"]["claude"]["fixmeta"])[0]
+    states[cur] = "failed"
+    assert asyncio.run(d.claude_refix("App")) == 0 and not d.st["App"]["claude"]["fixmeta"]   # gave up after 3
+    assert first
