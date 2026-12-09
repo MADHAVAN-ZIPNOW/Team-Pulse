@@ -74,8 +74,10 @@ class ClaudeDevMixin:
                 cl["clean"].pop(b, None)
                 self.save()  # type: ignore[attr-defined]
         for tid, rec in list((st.get("tasks") or {}).items()):   # a clean review whose pull request did not exist yet: ask the admin as soon as it does
-            if rec.get("stage") == "may-pr-develop" and rec.get("status") == "DONE" and rec.get("branch"):
-                await self.claude_ask(app, rec["branch"], "development")
+            if rec.get("stage") == "may-pr-develop" and rec.get("status") == "DONE":
+                b = rec.get("branch") or ((st.get("scores") or [{}])[-1].get("branch") or "")   # no branch noted: the latest review is the one that made it DONE
+                if b and not self.must_fix(st.get("last") or {}):
+                    await self.claude_ask(app, branch_name(b), "development")
         for it in self.plan_items(app):  # type: ignore[attr-defined]
             n = str(it["n"])
             item = st["items"].get(n) or {}
