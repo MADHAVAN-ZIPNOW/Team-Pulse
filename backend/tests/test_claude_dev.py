@@ -319,3 +319,19 @@ def test_only_high_problems_block_a_claude_merge():
     f = lambda sev: {"status": "MISMATCH", "severity": sev, "area": "x", "spec": "s", "code": "c", "fix": "f"}  # noqa: E731
     assert cd.ClaudeDevMixin.must_fix({"findings": [f("Medium"), f("Low")]}) == []
     assert len(cd.ClaudeDevMixin.must_fix({"findings": [f("High"), f("Medium")]})) == 1
+
+
+def test_reset_forgets_old_scores_and_jobs_once_and_starts_a_new_generation():
+    d = Dev()
+    closed = []
+
+    async def finish(jid, text):
+        closed.append(jid)
+    d.jobs.finish = finish
+    d.st["App"] = {"scores": [{"score": 9}], "tasks": {"5": {"stage": "building"}}, "subtasks": {"k": 1},
+                   "claude": {"jobs": {"1": "jP"}, "fixmeta": {"jF": {}}, "approved": ["x"], "pending": {"p": 1}}}
+    assert asyncio.run(d.claude_reset("App")) is True
+    st = d.st["App"]
+    assert st["scores"] == [] and st["tasks"] == {} and st["subtasks"] == {"k": 1}   # the sub-tasks in Azure stay
+    assert st["claude"]["gen"] == "v2" and st["claude"]["jobs"] == {} and sorted(closed) == ["jF", "jP"]
+    assert asyncio.run(d.claude_reset("App")) is False                              # only once

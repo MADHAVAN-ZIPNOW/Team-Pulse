@@ -531,7 +531,8 @@ class Engine(ShipMixin):
             fix = ""
 
         def open_branch(stack_on: str) -> str:
-            name = fix or (f"feature/{pbi}-" + (f"t{tasks[0]['id']}-" if only_some else "") + gitops.slug(goal.splitlines()[0], 30) + (f"-part{part}" if part > 1 else ""))
+            gen = str((job.get("meta") or {}).get("gen") or "")   # a restarted project builds on fresh branches (the old ones are left alone)
+            name = fix or (f"feature/{pbi}-" + (f"t{tasks[0]['id']}-" if only_some else "") + gitops.slug(goal.splitlines()[0], 30) + (f"-{gen}" if gen else "") + (f"-part{part}" if part > 1 else ""))
             exists = gitops.run(["rev-parse", "--verify", "-q", f"origin/{name}"], d, check=False)
             local = gitops.run(["rev-parse", "--verify", "-q", name], d, check=False)
             ahead = gitops.run(["log", "--oneline", f"origin/{stack_on}..{name}"], d, check=False) if local else ""

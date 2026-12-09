@@ -66,6 +66,7 @@ class ClaudeDevMixin:
         if not (self.is_ai(app) and self.live and self.jobs):  # type: ignore[attr-defined]
             return {"app": app, "queued": None, "reason": "not live, not a Claude project, or no job queue"}
         st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
+        await self.claude_reset(app)
         await self.claude_refix(app)
         for tid, rec in list((st.get("tasks") or {}).items()):   # a clean review whose pull request did not exist yet: ask the admin as soon as it does
             if rec.get("stage") == "may-pr-develop" and rec.get("status") == "DONE" and rec.get("branch"):
@@ -88,11 +89,31 @@ class ClaudeDevMixin:
             text = (f"Work on PBI #{item['id']}: {item['title']}. Repository: {self.apps[app]['repo']} (project {PROJECT}). "  # type: ignore[attr-defined]
                     f"Acceptance: {it['acceptance']}\nCreate its sub-tasks, build it on a feature branch named feature/{item['id']}-<short-name>, and open a pull request into development.\n"
                     f"{clock}\nProject spec:\n{spec}")[:3000]
-            job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse" + (f":r{cl.get('attempts', {}).get(n, 0) + cl.get('restarts', {}).get(n, 0)}" if cl.get("attempts", {}).get(n, 0) + cl.get("restarts", {}).get(n, 0) else ""), "approved": "yes"})
+            job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse" + (f":{cl['gen']}" if cl.get("gen") else "") + (f":r{cl.get('attempts', {}).get(n, 0) + cl.get('restarts', {}).get(n, 0)}" if cl.get("attempts", {}).get(n, 0) + cl.get("restarts", {}).get(n, 0) else ""), "approved": "yes", "gen": str(cl.get("gen") or "")})
             cl["jobs"][n] = job.get("id", "")
             self.save()  # type: ignore[attr-defined]
             return {"app": app, "queued": item["id"], "job": job.get("id")}
         return {"app": app, "queued": None, "reason": "every task is complete"}
+
+    async def claude_reset(self, app: str) -> bool:
+        """One time, for a project that already has a tangle of old branches: forget the old scores, tasks, fix jobs and approvals, close the open jobs, and start the build again on fresh branches (a new generation tag in the branch name). The old pull requests are abandoned by hand beforehand; nothing is deleted in Azure."""
+        st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
+        if cl.get("reset") or not st.get("scores"):
+            return False
+        for jid in [*(cl.get("fixmeta") or {}).keys(), *(cl.get("jobs") or {}).values()]:
+            if jid and self.jobs:  # type: ignore[attr-defined]
+                try:
+                    await self.jobs.finish(jid, "Closed: the project was restarted on fresh branches.")  # type: ignore[union-attr]
+                except Exception:  # noqa: BLE001 - already finished
+                    pass
+        st["scores"], st["tasks"] = [], {}   # the sub-tasks already made in Azure stay (nothing is deleted)
+        cl["jobs"], cl["fixmeta"], cl["fixes"], cl["fixfilled"] = {}, {}, [], True
+        cl["pending"], cl["approved"], cl["attempts"], cl["restarts"] = {}, [], {}, {}
+        for k in [k for k in cl if k.startswith("gave_up_")]:
+            cl.pop(k, None)
+        cl["gen"], cl["reset"] = "v2", "v2"
+        self.save()  # type: ignore[attr-defined]
+        return True
 
     async def claude_restart(self, app: str) -> dict[str, Any]:
         """The admin pressed Restart: every job still open for an unfinished item is closed as failed, the retry counters are cleared, and the next work item is sent again now."""
