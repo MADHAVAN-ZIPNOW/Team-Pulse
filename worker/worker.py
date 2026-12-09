@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import socket
 import sys
+import threading
 import time
 import urllib.error
 from pathlib import Path
@@ -83,7 +84,16 @@ def main() -> int:
         brain.account, brain.on_limit = server.claude_account, server.claude_limit
     cfg = Config()
     az = Azdo(cfg.org)
-    serving = [""]                                 # the person whose job is running now: only their Stop button stops it
+
+    def _relay_token() -> None:   # its own thread: TeamPulse on Render needs this PC's Azure token also while a long job runs (the loop below is busy then)
+        while True:
+            try:
+                server.call("ado-token", {"token": az.token()})
+            except Exception:  # noqa: BLE001 - the server is restarting or the sign-in blinked: the next minute tries again
+                pass
+            time.sleep(60)
+    threading.Thread(target=_relay_token, daemon=True, name="ado-token-relay").start()
+    serving = [""]                                # the person whose job is running now: only their Stop button stops it
     engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, serving[0] or me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval, job_answer=server.job_answer)
     me = ""
     while not me:                                  # `az` can be slow or signed out for a moment: wait, never run as nobody

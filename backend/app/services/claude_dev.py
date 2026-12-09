@@ -209,7 +209,8 @@ class ClaudeDevMixin:
         for f in res.get("findings") or []:
             if isinstance(f, dict) and f.get("status") in ("MISMATCH", "MISSING", "EXTRA") and f.get("since") != "fixed" and f.get("severity") == "High":   # only a real (High) problem blocks the merge: Medium and Low are notes
                 out.append(f"[{f.get('severity')}] {f.get('file') or f.get('area') or ''}: the spec says {f.get('spec', '')}; the code {f.get('code', '')}. Required: {f.get('fix', '')}".strip())
-        out += [f"Still needed: {x}" for x in (res.get("taskRemaining") or []) if isinstance(x, str)]
+        if str(res.get("taskStatus", "")).upper() != "DONE":   # a review that says DONE is not held back by a leftover note
+            out += [f"Still needed: {x}" for x in (res.get("taskRemaining") or []) if isinstance(x, str)]
         return out[:12]
 
     async def claude_feedback(self, app: str, branch: str, res: dict[str, Any]) -> str:

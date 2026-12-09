@@ -329,6 +329,21 @@ async def ask(
             rows = await sheets.status()
             return AskResponse(answer="\n".join(f"- {r['name']}: " + (r["error"] if r["error"] else ", ".join(f"{t} ({n} rows)" for t, n in r["tabs"].items())) for r in rows) or "No sheet is connected. Say: connect sheet <link> <name>.")
     if is_admin and getattr(request.app.state, "team_review", None) and body.source in (None, "teampulse"):
+        from ..auth.microsoft_auth import CALENDAR_SCOPES, AuthError
+        from ..services.azure_ops import GraphOps, wants_calendar
+        if wants_calendar(body.question):  # "reschedule the PR call from 5:30 to 6:00", "create a 30 min meeting every day at 4" ... (admins only, the admin's own calendar)
+            auth = request.app.state.auth
+
+            async def cal_token() -> str:
+                return await auth.get_graph_token(session, CALENDAR_SCOPES)
+            try:
+                return AskResponse(answer=await GraphOps(request.app.state.http, cal_token, request.app.state.team_review._ask).run(body.question))
+            except AuthError:
+                c = settings
+                link = f"https://login.microsoftonline.com/{c.tenant_id}/adminconsent?client_id={c.client_id}" if c.tenant_id and c.client_id else ""
+                return AskResponse(answer="Calendar changes need the calendar-write approval for Team Pulse (Calendars.ReadWrite). Approve it once here, then sign out and sign in again and ask me again: " + link)
+            except Exception as exc:  # noqa: BLE001
+                return AskResponse(answer=f"I could not change the calendar ({type(exc).__name__}). Say it again in a moment.")
         try:  # "review DoseCircle", "create the work items", "manager summary", "go live" ... (admins only)
             reply = await request.app.state.team_review.chat(body.question)
         except Exception as exc:  # noqa: BLE001

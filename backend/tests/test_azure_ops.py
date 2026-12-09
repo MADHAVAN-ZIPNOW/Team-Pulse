@@ -84,3 +84,14 @@ def test_pgstore_reads_a_key_from_the_database_only_once():
     assert s.get("k") == {"a": 2} and calls == ["SELECT", "INSERT"]
     s.delete("k")
     assert "k" not in s._cache
+
+
+def test_calendar_intent_and_graph_guard():
+    assert ao.wants_calendar("reschedule pr call at 5:30 to 6:00")
+    assert ao.wants_calendar("create one 30 min meeting every day at 4:00 for the technical demo")
+    assert not ao.wants_calendar("delete the sub-tasks of PBI 2194")
+    g = ao.GraphOps(Http(), token, None)
+    run = asyncio.run
+    assert run(g.call("GET", "https://graph.microsoft.com/v1.0/me/messages"))[0] == 0          # mail is not reachable
+    assert run(g.call("GET", "https://graph.microsoft.com/v1.0/users"))[0] == 0
+    assert run(g.call("PATCH", "/me/events/abc", {"subject": "x"}))[0] == 200

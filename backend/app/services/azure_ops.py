@@ -109,3 +109,66 @@ class AzureOps:
             if plan.get("done"):
                 return str(plan.get("say") or "Done.")
         return "I did as much as I could in one go (" + str(len(did)) + " changes). Say 'continue' to carry on.\n" + "\n".join(did[-8:])
+
+
+# ---- calendar / Teams meetings (Microsoft Graph), same idea: the admin says it, Claude plans the calls, they run with the admin's own Microsoft sign-in -------------
+GRAPH_URL = "https://graph.microsoft.com/v1.0"
+CAL_INTENT = re.compile(
+    r"(?is)\b(reschedule|re-schedule|postpone|move|shift|cancel|delete|remove|create|add|schedule|set ?up|book|invite|rename|change|update|list|show|what|how many|total|find)\b"
+    r".{0,160}\b(meetings?|calls?|calendar|invite|standup|stand-up|retro|retrospective|sprint (?:review|planning)|review call|demo|teams call)\b")
+GRAPH_ALLOWED = re.compile(r"^/v1\.0/me/(events|calendar|calendars|calendarView|findMeetingTimes|onlineMeetings)(/|\?|$)", re.I)
+
+
+def wants_calendar(text: str) -> bool:
+    return bool(CAL_INTENT.search(text)) and not wants_azure_only(text)
+
+
+def wants_azure_only(text: str) -> bool:
+    return bool(re.search(r"(?i)\b(pbi|sub-?task|work ?item|backlog|iteration|devops)\b", text)) and not re.search(r"(?i)\b(call|meeting|calendar|invite)\b", text)
+
+
+class GraphOps:
+    def __init__(self, http: Any, token_provider: Callable[[], Awaitable[str]], ask: Callable[[str], Awaitable[dict[str, Any]]]) -> None:
+        self.http, self.token, self.ask = http, token_provider, ask
+
+    async def call(self, method: str, url: str, body: Any = None) -> tuple[int, str]:
+        method = (method or "GET").upper()
+        url = (url or "").strip()
+        if url.startswith("/"):
+            url = "https://graph.microsoft.com" + (url if url.startswith("/v1.0") else "/v1.0" + url)
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.netloc.lower() != "graph.microsoft.com" or not GRAPH_ALLOWED.match(parts.path + ("?" + parts.query if parts.query else "")):
+            return 0, "Blocked: chat may only use the calendar (/me/events, /me/calendarView, /me/findMeetingTimes)."
+        if method not in ("GET", "POST", "PATCH", "DELETE"):
+            return 0, "Blocked: unknown method."
+        headers = {"Authorization": f"Bearer {await self.token()}", "Accept": "application/json", "Content-Type": "application/json", "Prefer": 'outlook.timezone="India Standard Time"'}
+        try:
+            resp = await self.http.request(method, url, headers=headers, json=body if method in ("POST", "PATCH") else None, follow_redirects=False, timeout=60)
+        except Exception as exc:  # noqa: BLE001
+            return 0, f"Network error: {type(exc).__name__}"
+        return resp.status_code, resp.text
+
+    async def run(self, request: str) -> str:
+        protocol = ("You manage the admin's Outlook / Teams calendar through Microsoft Graph (v1.0, only /me/events, /me/calendarView, /me/findMeetingTimes). Answer JSON only: "
+                    '{"calls":[{"method":"GET|POST|PATCH|DELETE","url":"/me/...","body":null}],"say":"","done":false}. '
+                    "Times are India Standard Time (IST, +05:30); write dateTime without offset and timeZone 'India Standard Time'. To find a meeting use GET /me/calendarView?startDateTime=..&endDateTime=..&$select=id,subject,start,end,attendees,isOnlineMeeting "
+                    "over the right day(s). Move/rename: PATCH /me/events/{id} with {start:{dateTime,timeZone},end:{...}} (keep the length unless told). Create: POST /me/events with subject, start, end, attendees [{emailAddress:{address},type:'required'}], "
+                    "isOnlineMeeting true and onlineMeetingProvider 'teamsForBusiness' for a Teams call; a daily meeting for several days is one POST per day. Delete: DELETE /me/events/{id}. "
+                    "You get the answers back and may call again (at most 8 rounds). Check by reading it back, then set done=true and say in short plain words what you did (meeting names, new times) or the answer. "
+                    "Never ask the admin to do anything in Outlook. If something cannot be done, say exactly why.")
+        history = f"Today is {time.strftime('%Y-%m-%d (%A)')}. ADMIN REQUEST:\n{request}\n"
+        did = 0
+        for rnd in range(8):
+            plan = await self.ask(f"{protocol}\n\n{history}")
+            calls = [c for c in (plan.get("calls") or []) if isinstance(c, dict)][:12]
+            if not calls:
+                return str(plan.get("say") or "I could not decide what to do.")
+            results = []
+            for c in calls:
+                status, text = await self.call(str(c.get("method") or "GET"), str(c.get("url") or ""), c.get("body"))
+                did += 1 if str(c.get("method") or "GET").upper() != "GET" else 0
+                results.append({"method": c.get("method"), "url": str(c.get("url"))[:140], "status": status, "answer": text[:5000]})
+            history += f"\nROUND {rnd + 1} RESULTS:\n{json.dumps(results)[:20000]}\n"
+            if plan.get("done"):
+                return str(plan.get("say") or "Done.")
+        return f"I did as much as I could ({did} changes). Say 'continue' to carry on."

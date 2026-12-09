@@ -1114,6 +1114,8 @@ class TeamReview(ClaudeDevMixin):
                 rec["branch"] = branch_name(branch)   # TeamPulse asks again at every check until a pull request for it exists
                 self._cl(app).setdefault("clean", {})[branch_name(branch)] = time.time()   # remembered: a later review of another branch must not undo this one
                 await self.claude_ask(app, branch, "development")  # clean review: the admin is asked to approve the feature pull request
+            elif self.is_ai(app) and rec["status"] == "DONE":
+                log.warning("%s: %s reviewed DONE but is not clean: %s", app, branch_name(branch), " | ".join(self.must_fix(res))[:400])
         if branch_name(branch) == "development":
             high = [f for f in (res.get("findings") or []) if isinstance(f, dict) and f.get("severity") == "High" and f.get("status") in ("MISMATCH", "MISSING", "EXTRA") and f.get("since") != "fixed"]
             ready = [tid for tid, r in st.get("tasks", {}).items() if r.get("stage") == "in-develop"]

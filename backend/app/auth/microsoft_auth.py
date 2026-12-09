@@ -23,6 +23,8 @@ GRAPH_SCOPES = [
 ]
 # Writing the person's Excel file. Asked for separately from the Teams scopes above, so a missing approval here can never break the video.
 EXCEL_SCOPES = ["https://graph.microsoft.com/Files.ReadWrite"]
+# Creating, moving and deleting the admin's own calendar events from the TeamPulse chat. Also asked for separately, so the sign-in itself never changes.
+CALENDAR_SCOPES = ["https://graph.microsoft.com/Calendars.ReadWrite"]
 
 
 class AuthError(Exception):
