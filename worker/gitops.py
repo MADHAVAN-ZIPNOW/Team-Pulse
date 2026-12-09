@@ -70,6 +70,8 @@ def keep_out(repo: str | Path) -> None:
 def commit_all(repo: str | Path, message: str) -> str | None:
     """Commits everything changed and returns the short sha (None when nothing changed). Only on a feature branch."""
     guard(repo)
+    if not run(["status", "--porcelain"], repo):   # nothing changed: nothing to commit (the ignore file is only added together with real work)
+        return None
     keep_out(repo)
     run(["add", "-A"], repo)
     if not run(["status", "--porcelain"], repo):
