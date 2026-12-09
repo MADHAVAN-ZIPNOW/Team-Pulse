@@ -335,3 +335,10 @@ def test_reset_forgets_old_scores_and_jobs_once_and_starts_a_new_generation():
     assert st["scores"] == [] and st["tasks"] == {} and st["subtasks"] == {"k": 1}   # the sub-tasks in Azure stay
     assert st["claude"]["gen"] == "v2" and st["claude"]["jobs"] == {} and sorted(closed) == ["jF", "jP"]
     assert asyncio.run(d.claude_reset("App")) is False                              # only once
+
+
+def test_reset_does_nothing_once_a_clean_review_exists():
+    d = Dev()
+    d.st["App"] = {"scores": [{"score": 93}], "tasks": {"5": {"stage": "may-pr-develop", "status": "DONE"}}, "claude": {"jobs": {"1": "jP"}}}
+    assert asyncio.run(d.claude_reset("App")) is False
+    assert d.st["App"]["scores"] == [{"score": 93}] and d.st["App"]["claude"]["jobs"] == {"1": "jP"} and d.st["App"]["claude"]["reset"] == "not-needed"

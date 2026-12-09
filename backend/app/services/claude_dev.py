@@ -100,6 +100,10 @@ class ClaudeDevMixin:
         st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
         if cl.get("reset") or not st.get("scores"):
             return False
+        if any(r.get("stage") in ("may-pr-develop", "in-develop", "may-pr-main", "complete") or r.get("status") == "DONE" for r in (st.get("tasks") or {}).values()):
+            cl["reset"] = "not-needed"   # a clean review exists: the work is going to merge, so nothing is wiped
+            self.save()  # type: ignore[attr-defined]
+            return False
         for jid in [*(cl.get("fixmeta") or {}).keys(), *(cl.get("jobs") or {}).values()]:
             if jid and self.jobs:  # type: ignore[attr-defined]
                 try:
