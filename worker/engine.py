@@ -611,7 +611,7 @@ class Engine(ShipMixin):
             done_tasks.append(t)
             last = i == len(tasks) - 1
             size = gitops.changed_lines(d, parent)
-            if not last and size >= PR_LIMIT and not fix:  # keep each pull request small: raise this one, then stack the next part on it
+            if not last and size >= PR_LIMIT and not fix and self._meta.get("own") != "yes":  # keep each pull request small: raise this one, then stack the next part on it (Claude's own project: one pull request per PBI, nobody reads it)
                 raise_pr(False)
                 part += 1
                 parent = branch
