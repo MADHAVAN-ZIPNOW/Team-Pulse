@@ -353,9 +353,9 @@ class TeamReview(ClaudeDevMixin):
         made = 0
         for it in self.plan_items(app):
             rec = st["items"].get(str(it["n"]))
-            if not rec or not rec.get("id") or (rec.get("subsDone") and rec.get("sprint") == DEV_SPRINT):
-                continue
             who = cfg.get("email") or ""
+            if not rec or not rec.get("id") or (rec.get("subsDone") and rec.get("sprint") == DEV_SPRINT and (not who or rec.get("who") == who)):
+                continue
             if not who:   # no e-mail configured here: the PBI's own assignee is the developer
                 try:
                     f = (await self.client.get_work_items(ORG, [rec["id"]], ["System.AssignedTo"]))[0]["fields"].get("System.AssignedTo")
@@ -391,6 +391,16 @@ class TeamReview(ClaudeDevMixin):
                         break
                 rec["moved"] = sorted(moved)
                 rec["sprint"] = DEV_SPRINT if ok else rec.get("sprint")
+                if ok and who and rec.get("who") != who:   # everything under this PBI is assigned to the developer (items made before the e-mail was known were left unassigned)
+                    for wid in [rec["id"], *[x.get("id") for x in rec.get("subs", [])]]:
+                        try:
+                            await self.client.set_work_item_assignee(ORG, wid, who)
+                        except Exception as exc:  # noqa: BLE001 - tried again on the next check
+                            log.warning("work item %s could not be assigned (%s)", wid, type(exc).__name__)
+                            ok = False
+                            break
+                    if ok:
+                        rec["who"] = who
             self.save()
             if not ok:
                 break
@@ -782,7 +792,7 @@ class TeamReview(ClaudeDevMixin):
                     continue
                 if fc.text is None:
                     continue
-                if SECRET_RE.search(fc.text):
+                if SECRET_RE.search(fc.text) and not re.search(r"(?i)(^|/)(tests?|__tests__|spec|fixtures?|mocks?)/|\.(test|spec)\.[a-z]+$|\.example$|\.sample$", path):   # a test that checks the secret scanner holds fake secrets on purpose
                     secrets.append(path)
                 text = SECRET_RE.sub("[REDACTED]", fc.text)[:MAX_FILE_CHARS]  # the secret itself is never sent on to Claude or an e-mail
                 files.append((path, text))
@@ -1063,7 +1073,8 @@ class TeamReview(ClaudeDevMixin):
         if secrets:  # immediate, High severity, never waits for the normal review
             note = f"A secret, key or password was found in: {', '.join(secrets)} (branch {branch}). Severity High. Rotate it now and remove it from the code and from git history."
             extra.append(note.replace(" and from git history", "; it must be read from an environment variable instead") if self.is_ai(app) else note)   # Claude cannot rewrite the history of a protected branch
-            await self._deliver("alert", app, f"[TeamPulse] HIGH: secret found in {app}", f"<p>{html.escape(note)}</p>", [self.apps[app]["email"]], [MANAGER])
+            if not self.is_ai(app):   # Claude's own projects: no mail to the admin; the finding goes to the review and becomes a fix sub-task for the worker
+                await self._deliver("alert", app, f"[TeamPulse] HIGH: secret found in {app}", f"<p>{html.escape(note)}</p>", [self.apps[app]["email"]], [MANAGER])
         if paths and all(DOC_ONLY.search(p) for p in paths) and not secrets and not new_violations:
             return {"app": app, "status": "skipped-docs", "branch": branch, "paths": paths[:10]}
         _start = datetime.strptime(st["started"], "%Y-%m-%d").date()

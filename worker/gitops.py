@@ -51,7 +51,7 @@ def changed_lines(repo: str | Path, base: str) -> int:
     return sum(int(n) for n in re.findall(r"(\d+) (?:insertion|deletion)", out))
 
 
-GENERATED = ("**/node_modules/", "**/coverage/", "**/.dart_tool/", "**/.gradle/", "**/__pycache__/", "*.log")   # never part of a commit: they are rebuilt from the lock files
+GENERATED = ("**/node_modules/", "**/coverage/", "**/.dart_tool/", "**/.gradle/", "**/__pycache__/", "*.log", ".env", ".env.*", "!.env.example")   # never part of a commit: they are rebuilt from the lock files
 
 
 def keep_out(repo: str | Path) -> None:
@@ -61,7 +61,7 @@ def keep_out(repo: str | Path) -> None:
     missing = [g for g in GENERATED if g not in have and g.removeprefix("**/") not in have]
     if missing:
         gi.write_text(chr(10).join([*have, *missing]) + chr(10), encoding="utf-8")
-    tracked = run(["ls-files", "--", "*node_modules/*", "*/coverage/*", "coverage/*", "*/.dart_tool/*", "*/.gradle/*"], repo, check=False)
+    tracked = run(["ls-files", "--", "*node_modules/*", "*/coverage/*", "coverage/*", "*/.dart_tool/*", "*/.gradle/*", ".env", "*/.env", ".env.local", "*/.env.local"], repo, check=False)
     paths = [t.strip('"') for t in tracked.splitlines() if t.strip()]
     batch: list[str] = []
     size = 0

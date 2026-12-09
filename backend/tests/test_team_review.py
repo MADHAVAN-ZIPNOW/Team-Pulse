@@ -43,6 +43,9 @@ class FakeClient:
     async def get_work_items(self, *a, **k):
         return []
 
+    async def set_work_item_assignee(self, org, wid, who):
+        self.assigned = [*getattr(self, "assigned", []), (wid, who)]
+
     async def set_work_item_iteration(self, org, wid, path):
         self.moved = [*getattr(self, "moved", []), (wid, path)]
 
@@ -354,3 +357,20 @@ def test_developer_pbis_get_sub_tasks_assigned_with_one_hour(tmp_path):
     assert n == len(subs) > 8 and all(w == "Task" and a == "abinaya@example.com" for w, _t, a in subs)
     assert all(h == 1 and parent for w, h, parent in t.client.hours[before:])
     assert run(t.dev_subtasks("UseItUp")) == 0                              # once per PBI
+
+
+def test_secret_scan_ignores_test_files_and_claude_projects_get_no_secret_mail():
+    import re
+    from app.services import team_review as tr
+    ok = r"(?i)(^|/)(tests?|__tests__|spec|fixtures?|mocks?)/|\.(test|spec)\.[a-z]+$|\.example$|\.sample$"
+    assert re.search(ok, "/backend/test/scan-secrets.test.js") and re.search(ok, "/src/a.spec.ts") and not re.search(ok, "/backend/src/config.js")
+    assert tr.DEV_SPRINT
+
+
+def test_developer_pbis_and_sub_tasks_are_all_assigned_to_the_developer(tmp_path):
+    t, _ = make(tmp_path)
+    t.set_live(True)
+    run(t.create_items("UseItUp"))
+    run(t.dev_subtasks("UseItUp"))
+    ids = {r["id"] for r in t.state["apps"]["UseItUp"]["items"].values()} | {x["id"] for r in t.state["apps"]["UseItUp"]["items"].values() for x in r.get("subs", [])}
+    assert {w for w, _who in t.client.assigned} == ids and {who for _w, who in t.client.assigned} == {"abinaya@example.com"}

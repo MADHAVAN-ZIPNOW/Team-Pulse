@@ -373,6 +373,10 @@ class AzureDevOpsClient:
         ops = [{"op": "add", "path": "/fields/System.Description", "value": esc}]
         await self._write("PATCH", build_url(organization, "wit", "workitems", str(int(work_item_id))), ops, content_type="application/json-patch+json")
 
+    async def set_work_item_assignee(self, organization: str, work_item_id: int, assigned_to: str) -> None:
+        ops = [{"op": "add", "path": "/fields/System.AssignedTo", "value": assigned_to}]
+        await self._write("PATCH", build_url(organization, "wit", "workitems", str(int(work_item_id))), ops, content_type="application/json-patch+json")
+
     async def set_work_item_iteration(self, organization: str, work_item_id: int, iteration_path: str) -> None:
         ops = [{"op": "add", "path": "/fields/System.IterationPath", "value": iteration_path}]
         await self._write("PATCH", build_url(organization, "wit", "workitems", str(int(work_item_id))), ops, content_type="application/json-patch+json")
