@@ -344,6 +344,43 @@ class TeamReview(ClaudeDevMixin):
             out.append({"id": r.get("id"), "title": t[:200]})
         return out
 
+    async def dev_subtasks(self, app: str) -> int:
+        """A developer's PBIs get their sub-tasks from TeamPulse too: one per acceptance line plus tests/README, assigned to the developer, 1 hour remaining each. Once per PBI."""
+        cfg, st = self.apps[app], self._app(app)
+        if self.is_ai(app) or not st["items"]:
+            return 0
+        made = 0
+        for it in self.plan_items(app):
+            rec = st["items"].get(str(it["n"]))
+            if not rec or not rec.get("id") or rec.get("subsDone"):
+                continue
+            who = cfg.get("email") or ""
+            if not who:   # no e-mail configured here: the PBI's own assignee is the developer
+                try:
+                    f = (await self.client.get_work_items(ORG, [rec["id"]], ["System.AssignedTo"]))[0]["fields"].get("System.AssignedTo")
+                    who = (f.get("uniqueName") if isinstance(f, dict) else str(f or "")) or ""
+                except Exception:  # noqa: BLE001
+                    who = ""
+            have = {x.get("title") for x in rec.get("subs", [])}
+            ok = True
+            for t in self._sub_titles(it):
+                if t[:200] in have:
+                    continue
+                try:
+                    r = await self.client.create_work_item(ORG, PROJECT, "Task", t[:200], description=f"Part of {it['title']}. Created by TeamPulse from the PBI description for {cfg['owner']}.",
+                                                           parent_id=rec["id"], tags=f"TeamPulse;{app}", hours=1, assigned_to=who)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("sub-task for %s could not be created (%s)", app, type(exc).__name__)
+                    ok = False
+                    break
+                rec.setdefault("subs", []).append({"id": r.get("id"), "title": t[:200]})
+                made += 1
+            rec["subsDone"] = ok
+            self.save()
+            if not ok:
+                break
+        return made
+
     async def _claude_items_mail(self, app: str) -> None:
         e, st = html.escape, self._app(app)
         rows = "".join(f"<tr><td>#{v.get('id')}</td><td><b>{e(v['title'])}</b></td><td>" + "<br>".join(f"#{x['id']} {e(x['title'])}" for x in v.get("subs", [])) + "</td></tr>"
@@ -1250,6 +1287,8 @@ class TeamReview(ClaudeDevMixin):
             try:
                 if self.live and not self._app(app)["items"]:
                     await self.create_items(app)
+                if self.live and not self.is_ai(app):
+                    await self.dev_subtasks(app)   # the developer's PBIs get their sub-tasks (1 hour each, assigned)
                 await self.watch_events(app)
                 new_prs = await self.check_pull_requests(app)
                 out.append(await self.review(app, force=force or bool(new_prs), reason="pull request" if new_prs else reason))

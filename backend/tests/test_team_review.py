@@ -15,6 +15,7 @@ class FakeClient:
         self.changes = {"c2xxxxxxxx": [{"item": {"path": "/lib/auth.dart"}, "changeType": "edit"}], "c1xxxxxxxx": [{"item": {"path": "/README.md"}, "changeType": "add"}]}
         self.texts = {"/lib/auth.dart": "void main() {}"}
         self.created = []
+        self.hours = []
 
     async def list_branches(self, *a):
         return [{"name": f"refs/heads/{b}", "objectId": s} for b, s in self.heads.items()]
@@ -36,6 +37,7 @@ class FakeClient:
 
     async def create_work_item(self, org, project, wtype, title, **kw):
         self.created.append((wtype, title, kw.get("assigned_to")))
+        self.hours.append((wtype, kw.get("hours"), kw.get("parent_id")))
         return {"id": 100 + len(self.created)}
 
     async def get_work_items(self, *a, **k):
@@ -337,3 +339,15 @@ def test_a_question_that_only_names_a_project_goes_to_the_normal_chat(tmp_path):
     assert run(t.chat("what do you think about DoseCircle")) is None
     assert m.sent == [] and t.state["outbox"] == []                      # and nothing was sent or reviewed
     assert "DoseCircle" in run(t.chat("teampulse status"))
+
+
+def test_developer_pbis_get_sub_tasks_assigned_with_one_hour(tmp_path):
+    t, _ = make(tmp_path)
+    t.set_live(True)
+    run(t.create_items("UseItUp"))
+    before = len(t.client.created)
+    n = run(t.dev_subtasks("UseItUp"))
+    subs = t.client.created[before:]
+    assert n == len(subs) > 8 and all(w == "Task" and a == "abinaya@example.com" for w, _t, a in subs)
+    assert all(h == 1 and parent for w, h, parent in t.client.hours[before:])
+    assert run(t.dev_subtasks("UseItUp")) == 0                              # once per PBI
