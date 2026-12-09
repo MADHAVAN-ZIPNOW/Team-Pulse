@@ -434,3 +434,22 @@ def test_free_merge_tries_again_for_a_pr_that_was_approved_while_it_had_conflict
     t.claude_ask = ask
     asyncio.run(t.claude_free_merge("Farm"))
     assert seen and seen[0] is False   # the old "approved" note was cleared, so it is completed again
+
+
+def test_four_pbis_are_with_the_agents_at_once_and_the_last_two_wait_for_the_rest(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    tasks = [{"title": f"Item {i}", "week": 1, "criteria": f"Do thing {i}."} for i in range(1, 9)]
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops.", 4, tasks, "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+    t.jobs = Jobs()
+    out = asyncio.run(t.claude_drive("Farm"))
+    assert len(t.jobs.made) == 4 and len(out["started"]) == 4                 # one PBI per agent
+    out = asyncio.run(t.claude_drive("Farm"))
+    assert len(t.jobs.made) == 4 and out["queued"] is None                    # all four are busy: nothing more starts
+    st = t._app("Farm")
+    for k in ("1", "2", "3", "4", "5", "6"):                                  # the first six are on main: tests (7) and the demo (8) may start, one at a time after 7
+        st.setdefault("tasks", {})[str(st["items"][k]["id"])] = {"stage": "complete"}
+    t._cl("Farm")["jobs"] = {}
+    asyncio.run(t.claude_drive("Farm"))
+    assert len(t.jobs.made) == 5                                              # PBI 7 starts; PBI 8 waits until 7 is on main

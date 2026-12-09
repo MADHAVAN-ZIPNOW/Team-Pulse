@@ -20,8 +20,16 @@ import urllib.error
 from pathlib import Path
 
 
+# More than one agent on this PC: `python worker.py 2` is agent 2 (its own name, work folder, state file and log). Agent 1 (no number) also watches the board and keeps TeamPulse's Azure access alive.
+AGENT = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].isdigit() else ""
+if AGENT:
+    _here = Path(__file__).resolve().parent
+    os.environ.setdefault("WORKER_NAME", f"{socket.gethostname()}-agent{AGENT}"[:60])
+    os.environ.setdefault("WORKER_HOME", str(_here.parents[1] / f"Generated-agent{AGENT}"))
+    os.environ.setdefault("WORKER_STATE", str(_here / f"state-agent{AGENT}.json"))
+
 if sys.stdout is None or sys.stderr is None:   # started with pythonw (no console): write the log to a file instead
-    _log = open(Path(__file__).resolve().parent / "worker.log", "a", encoding="utf-8", buffering=1)
+    _log = open(Path(__file__).resolve().parent / (f"worker-agent{AGENT}.log" if AGENT else "worker.log"), "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = _log
 
 
@@ -92,7 +100,8 @@ def main() -> int:
             except Exception:  # noqa: BLE001 - the server is restarting or the sign-in blinked: the next minute tries again
                 pass
             time.sleep(60)
-    threading.Thread(target=_relay_token, daemon=True, name="ado-token-relay").start()
+    if not AGENT:
+        threading.Thread(target=_relay_token, daemon=True, name="ado-token-relay").start()
     serving = [""]                                # the person whose job is running now: only their Stop button stops it
     engine = Engine(az, cfg, stop_check=lambda: not server.ping(NAME, serving[0] or me), queue_job=server.queue, job_cancelled=lambda jid: server.job_state(jid) == "cancelled", job_approval=server.job_approval, job_answer=server.job_answer)
     me = ""
@@ -116,7 +125,7 @@ def main() -> int:
                 return 3                          # a non-zero exit: the scheduled task restarts it
             changed = now
         try:
-            if time.time() - last_token > 60:   # TeamPulse on Render has no Azure sign-in of its own: it uses this PC's, so it works while nobody has the page open
+            if not AGENT and time.time() - last_token > 60:   # TeamPulse on Render has no Azure sign-in of its own: it uses this PC's, so it works while nobody has the page open
                 try:
                     server.call("ado-token", {"token": az.token()})
                     last_token = time.time()
@@ -139,7 +148,7 @@ def main() -> int:
                 continue
             engine.follow(server.reporter)
             watched = [p for p in dict.fromkeys(engine.owned() + extra) if p.lower() not in VOICE_ONLY]
-            if watched and time.time() - last_watch > WATCH_EVERY:
+            if watched and not AGENT and time.time() - last_watch > WATCH_EVERY:   # only agent 1 watches the board
                 last_watch = time.time()
                 st = engine.state()
                 seen = st.setdefault("_watch", {})

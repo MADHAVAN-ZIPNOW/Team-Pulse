@@ -18,6 +18,7 @@ log = logging.getLogger("pr_assistant.claude_dev")
 
 import os
 
+AGENTS = int(os.getenv("TEAMPULSE_AGENTS", "4"))   # how many PBIs are built at the same time (one per worker agent on the team PC)
 FREE_MERGE = os.getenv("TEAMPULSE_FREE_MERGE", "1") != "0"   # the admin's decision for now: Claude's own pull requests are merged by TeamPulse without a review gate, so the worker can finish
 ORG = "dteksoftware"
 PROJECT = "Lawyer AI"
@@ -84,18 +85,29 @@ class ClaudeDevMixin:
                 b = rec.get("branch") or ((st.get("scores") or [{}])[-1].get("branch") or "")   # no branch noted: the latest review is the one that made it DONE
                 if b and not self.must_fix(st.get("last") or {}):
                     await self.claude_ask(app, branch_name(b), "development")
-        for it in self.plan_items(app):  # type: ignore[attr-defined]
+        plan = self.plan_items(app)  # type: ignore[attr-defined]
+
+        def is_complete(it2: dict[str, Any]) -> bool:
+            it_rec = st["items"].get(str(it2["n"])) or {}
+            return (st.get("tasks", {}).get(str(it_rec.get("id"))) or {}).get("stage") == "complete"
+        active, started = 0, []
+        for it in plan:
             n = str(it["n"])
             item = st["items"].get(n) or {}
             if not item.get("id"):
                 return {"app": app, "queued": None, "reason": "the work items are not created yet"}
-            if (st.get("tasks", {}).get(str(item["id"])) or {}).get("stage") == "complete":
+            if is_complete(it):
                 continue
-            if cl["jobs"].get(n):  # this one is already with the worker: nothing else starts until it is merged to main
+            if cl["jobs"].get(n):  # this one is already with an agent
                 if await self._job_dead(app, n):
                     cl["jobs"].pop(n, None)   # the job failed or was cut off: it is sent again below
                 else:
-                    return {"app": app, "queued": None, "waiting_for": item["id"]}
+                    active += 1
+                    continue
+            if active >= AGENTS:   # every agent has a PBI
+                break
+            if it["n"] >= 7 and any(not is_complete(x) for x in plan if x["n"] < it["n"]):   # tests and the demo come last: they need the rest to be on main
+                continue
             left = self.hours_left(app)  # type: ignore[attr-defined]
             clock = f"\nTime: the admin gave this project {self.apps[app].get('hours')} hours in all and {max(left, 0)} hours are left. Finish this item well inside that time; keep it small and working." if left is not None else ""
             spec = (self.apps[app].get("specText") or "")[:2500]  # type: ignore[attr-defined]
@@ -105,8 +117,11 @@ class ClaudeDevMixin:
             job = await self.jobs.create("pbi", text, PROJECT, self._by(), {"pbi": str(item["id"]), "own": "yes", "repo": self.apps[app]["repo"], "key": f"{PROJECT}:{item['id']}:teampulse" + (f":{cl['gen']}" if cl.get("gen") else "") + (f":r{cl.get('attempts', {}).get(n, 0) + cl.get('restarts', {}).get(n, 0)}" if cl.get("attempts", {}).get(n, 0) + cl.get("restarts", {}).get(n, 0) else ""), "approved": "yes", "gen": str(cl.get("gen") or "")})
             cl["jobs"][n] = job.get("id", "")
             self.save()  # type: ignore[attr-defined]
-            return {"app": app, "queued": item["id"], "job": job.get("id")}
-        return {"app": app, "queued": None, "reason": "every task is complete"}
+            active += 1
+            started.append(item["id"])
+        if started:
+            return {"app": app, "queued": started[0], "started": started}
+        return {"app": app, "queued": None, "reason": "every task is complete" if active == 0 else f"{active} PBIs are with the agents"}
 
     async def claude_reset(self, app: str) -> bool:
         """One time, for a project that already has a tangle of old branches: forget the old scores, tasks, fix jobs and approvals, close the open jobs, and start the build again on fresh branches (a new generation tag in the branch name). The old pull requests are abandoned by hand beforehand; nothing is deleted in Azure."""
