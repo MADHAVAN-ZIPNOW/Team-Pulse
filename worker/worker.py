@@ -106,7 +106,7 @@ def main() -> int:
                 return 3                          # a non-zero exit: the scheduled task restarts it
             changed = now
         try:
-            if time.time() - last_token > 4 * 60:   # TeamPulse on Render has no Azure sign-in of its own: it uses this PC's, so it works while nobody has the page open
+            if time.time() - last_token > 60:   # TeamPulse on Render has no Azure sign-in of its own: it uses this PC's, so it works while nobody has the page open
                 try:
                     server.call("ado-token", {"token": az.token()})
                     last_token = time.time()

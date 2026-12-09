@@ -58,3 +58,29 @@ def test_wants_azure_needs_an_action_and_an_object():
     assert ao.wants_azure("delete the sub-tasks of PBI 2194")
     assert not ao.wants_azure("review DoseCircle")
     assert not ao.wants_azure("hello")
+
+
+def test_pgstore_reads_a_key_from_the_database_only_once():
+    import threading
+    from app.services.radar_store import PgStore
+    s = PgStore.__new__(PgStore)
+    s.table, s._lock, s._cache, s.url, s._conn = "t", threading.Lock(), {}, "", None
+    calls = []
+
+    class Cur:
+        def fetchone(self):
+            return ('{"a": 1}',)
+
+    class Conn:
+        def execute(self, sql, params=None):
+            calls.append(sql.split()[0])
+            return Cur()
+    s._run = lambda fn: fn(Conn())
+    first = s.get("k")
+    first["a"] = 99                       # a caller changing what it read must not change the stored copy
+    assert s.get("k") == {"a": 1} and s.get("k") == {"a": 1}
+    assert calls == ["SELECT"]
+    s.put("k", {"a": 2})
+    assert s.get("k") == {"a": 2} and calls == ["SELECT", "INSERT"]
+    s.delete("k")
+    assert "k" not in s._cache

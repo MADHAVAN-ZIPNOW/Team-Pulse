@@ -68,6 +68,7 @@ class PgStore:
         self.url, self.table = url, table
         self._lock = threading.Lock()
         self._conn: Any = None
+        self._cache: dict[str, str] = {}   # this server is the only writer: reading every job from the remote database on each poll blocked it past Render's health check
         self._run(lambda c: c.execute(f"CREATE TABLE IF NOT EXISTS {table} (key text PRIMARY KEY, data text NOT NULL, updated double precision NOT NULL)"))
 
     def _run(self, fn: Any) -> Any:
@@ -90,9 +91,15 @@ class PgStore:
                         raise
 
     def get(self, key: str) -> dict[str, Any] | None:
-        row = self._run(lambda c: c.execute(f"SELECT data FROM {self.table} WHERE key = %s", (key,)).fetchone())
+        text = self._cache.get(key)
+        if text is None:
+            row = self._run(lambda c: c.execute(f"SELECT data FROM {self.table} WHERE key = %s", (key,)).fetchone())
+            if not row:
+                return None
+            text = row[0]
+            self._cache[key] = text
         try:
-            return json.loads(row[0]) if row else None
+            return json.loads(text)   # a fresh copy every time: callers change what they read
         except ValueError:
             return None
 
@@ -101,9 +108,11 @@ class PgStore:
         self._run(lambda c: c.execute(
             f"INSERT INTO {self.table} (key, data, updated) VALUES (%s, %s, %s) ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated = EXCLUDED.updated",
             (key, text, time.time())))
+        self._cache[key] = text
 
     def delete(self, key: str) -> None:
         self._run(lambda c: c.execute(f"DELETE FROM {self.table} WHERE key = %s", (key,)))
+        self._cache.pop(key, None)
 
     def keys(self) -> list[str]:
         return self._run(lambda c: [r[0] for r in c.execute(f"SELECT key FROM {self.table}").fetchall()])
