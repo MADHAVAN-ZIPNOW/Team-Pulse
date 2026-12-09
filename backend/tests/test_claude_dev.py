@@ -342,3 +342,23 @@ def test_reset_does_nothing_once_a_clean_review_exists():
     d.st["App"] = {"scores": [{"score": 93}], "tasks": {"5": {"stage": "may-pr-develop", "status": "DONE"}}, "claude": {"jobs": {"1": "jP"}}}
     assert asyncio.run(d.claude_reset("App")) is False
     assert d.st["App"]["scores"] == [{"score": 93}] and d.st["App"]["claude"]["jobs"] == {"1": "jP"} and d.st["App"]["claude"]["reset"] == "not-needed"
+
+
+def test_a_clean_branch_is_merged_by_the_drive_even_after_a_later_review_changed_the_task(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops.", 4, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+    t.jobs = Jobs()
+    merged = []
+
+    async def active(app, src, tgt):
+        return {"pullRequestId": 9} if cd.branch_name(src) == "feature/1-x" else None
+
+    async def merge(app, src, tgt):
+        merged.append(src)
+        return "merged"
+    t._active_pr, t.claude_merge = active, merge
+    t._cl("Farm")["clean"] = {"feature/1-x": 1.0}   # it reviewed clean earlier; a later review of another branch then set the task back to NOT DONE
+    asyncio.run(t.claude_drive("Farm"))
+    assert merged == ["feature/1-x"] and "feature/1-x" not in t._cl("Farm")["clean"]

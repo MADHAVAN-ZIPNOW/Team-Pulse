@@ -68,6 +68,11 @@ class ClaudeDevMixin:
         st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
         await self.claude_reset(app)
         await self.claude_refix(app)
+        for b in list((cl.get("clean") or {}).keys()):   # a branch that reviewed clean is merged as soon as its pull request exists, whatever a later review of another branch said
+            got = await self.claude_ask(app, b, "development")
+            if got in ("merged", "already-asked"):
+                cl["clean"].pop(b, None)
+                self.save()  # type: ignore[attr-defined]
         for tid, rec in list((st.get("tasks") or {}).items()):   # a clean review whose pull request did not exist yet: ask the admin as soon as it does
             if rec.get("stage") == "may-pr-develop" and rec.get("status") == "DONE" and rec.get("branch"):
                 await self.claude_ask(app, rec["branch"], "development")
