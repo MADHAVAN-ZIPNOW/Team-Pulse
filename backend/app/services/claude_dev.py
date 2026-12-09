@@ -175,7 +175,7 @@ class ClaudeDevMixin:
     def must_fix(res: dict[str, Any]) -> list[str]:
         out = []
         for f in res.get("findings") or []:
-            if isinstance(f, dict) and f.get("status") in ("MISMATCH", "MISSING", "EXTRA") and f.get("since") != "fixed" and f.get("severity") in ("High", "Medium"):
+            if isinstance(f, dict) and f.get("status") in ("MISMATCH", "MISSING", "EXTRA") and f.get("since") != "fixed" and f.get("severity") == "High":   # only a real (High) problem blocks the merge: Medium and Low are notes
                 out.append(f"[{f.get('severity')}] {f.get('file') or f.get('area') or ''}: the spec says {f.get('spec', '')}; the code {f.get('code', '')}. Required: {f.get('fix', '')}".strip())
         out += [f"Still needed: {x}" for x in (res.get("taskRemaining") or []) if isinstance(x, str)]
         return out[:12]

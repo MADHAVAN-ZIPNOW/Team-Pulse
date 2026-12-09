@@ -63,8 +63,16 @@ def keep_out(repo: str | Path) -> None:
         gi.write_text(chr(10).join([*have, *missing]) + chr(10), encoding="utf-8")
     tracked = run(["ls-files", "--", "*node_modules/*", "*/coverage/*", "coverage/*", "*/.dart_tool/*", "*/.gradle/*"], repo, check=False)
     paths = [t.strip('"') for t in tracked.splitlines() if t.strip()]
-    if paths:
-        run(["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *paths[:5000]], repo, check=False)
+    batch: list[str] = []
+    size = 0
+    for p in [*paths, None]:   # Windows refuses a command line over ~32,000 characters (WinError 206): send the paths in small batches
+        if p is None or size + len(p) + 3 > 12000:
+            if batch:
+                run(["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *batch], repo, check=False)
+            batch, size = [], 0
+        if p is not None:
+            batch.append(p)
+            size += len(p) + 3
 
 
 def commit_all(repo: str | Path, message: str) -> str | None:

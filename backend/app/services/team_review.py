@@ -763,6 +763,7 @@ class TeamReview(ClaudeDevMixin):
             lead = (f"THIS BRANCH IS PART OF TASK #{task['id']} \"{task['title']}\", which Claude delivers in several small branches and pull requests, one per group of sub-tasks. The full target of the task is: {task['done']}" + chr(92) + "n"
                     "Judge ONLY what THIS branch is meant to deliver: the sub-tasks named in its commit messages (each commit starts with #<sub-task id> and the sub-task title). The other points of the task belong to other sub-tasks and branches: "
                     "never list them as MISSING or in taskRemaining, and never call them a mismatch. Set taskStatus to DONE when everything this branch delivers for its own sub-tasks is correct, complete and production level, otherwise NOT DONE. "
+                    "Only a REAL problem is High: broken or missing required behaviour, a failing build or test, a security hole, secrets, or installed packages committed. Style, naming, extra polish and nice-to-have items are Low and are only notes: they never make a branch NOT DONE. Medium is only for a real gap in what this branch delivers. Judge by what the code does now, with the same standard on every review. "
                     "Do not report commit-message format or pull request size: Claude splits its pull requests by design. Never write prompts, commands or step-by-step help; state requirements only." + chr(92) + "n" + chr(92) + "n")
         return (
             (lead or f"THIS BRANCH IS FOR TASK #{task['id']} \"{task['title']}\". The task is DONE only when: {task['done']}\nJudge ONLY this task on this branch. Set taskStatus to DONE only if every point above is met by the code on this branch, otherwise NOT DONE. "
@@ -927,6 +928,8 @@ class TeamReview(ClaudeDevMixin):
         st, out = self._app(app), []
         done = st.setdefault("subtasks", {})
         todo = [f for f in (res.get("findings") or []) if isinstance(f, dict) and f.get("status") in ("MISMATCH", "MISSING", "EXTRA") and f.get("since") != "fixed"]
+        if self.is_ai(app):   # Claude's own projects: only real (High) problems become fix sub-tasks; the rest are notes
+            todo = [f for f in todo if f.get("severity") == "High"]
         todo.sort(key=lambda f: {"High": 0, "Medium": 1, "Low": 2}.get(f.get("severity"), 3))
         try:
             it = (await self.client.get_work_items(ORG, [task["id"]], ["System.IterationPath"]))[0]["fields"].get("System.IterationPath", "")

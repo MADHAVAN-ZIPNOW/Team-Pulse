@@ -313,3 +313,9 @@ def test_worker_hands_its_azure_token_to_the_server():
     req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
     assert _a.run(ar.worker_ado_token(req, ar.AdoTokenBody(token=" abc "))) == {"ok": True}
     assert req.app.state.worker_ado[0] == "abc"
+
+
+def test_only_high_problems_block_a_claude_merge():
+    f = lambda sev: {"status": "MISMATCH", "severity": sev, "area": "x", "spec": "s", "code": "c", "fix": "f"}  # noqa: E731
+    assert cd.ClaudeDevMixin.must_fix({"findings": [f("Medium"), f("Low")]}) == []
+    assert len(cd.ClaudeDevMixin.must_fix({"findings": [f("High"), f("Medium")]})) == 1

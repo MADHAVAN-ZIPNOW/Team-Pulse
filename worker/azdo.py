@@ -37,11 +37,25 @@ class Azdo:
     def token(self) -> str:
         if time.time() < self._token[1] - 120:
             return self._token[0]
-        out = subprocess.run([az(), "account", "get-access-token", "--resource", RESOURCE, "--query", "accessToken", "-o", "tsv"], capture_output=True, text=True, timeout=60)
-        tok = out.stdout.strip()
-        if out.returncode or not tok:
-            raise AzdoError("Not signed in to Azure. Run `az login` on this PC.")
-        self._token = (tok, time.time() + 45 * 60)
+        for attempt in range(2):   # az hands back its cached token, which can be a few minutes from its end: use its real expiry, and ask again if it is nearly over
+            out = subprocess.run([az(), "account", "get-access-token", "--resource", RESOURCE, "--query", "{t:accessToken,e:expires_on}", "-o", "json"], capture_output=True, text=True, timeout=60)
+            tok, exp = "", 0.0
+            try:
+                got = json.loads(out.stdout or "{}")
+                tok = str(got.get("t") or "").strip()
+                exp = float(got.get("e") or 0)
+            except (ValueError, TypeError):
+                tok = ""
+            if out.returncode or not tok:
+                out = subprocess.run([az(), "account", "get-access-token", "--resource", RESOURCE, "--query", "accessToken", "-o", "tsv"], capture_output=True, text=True, timeout=60)
+                tok = out.stdout.strip()
+                if out.returncode or not tok:
+                    raise AzdoError("Not signed in to Azure. Run `az login` on this PC.")
+                exp = time.time() + 10 * 60   # expiry unknown: trust it for ten minutes only
+            if exp - time.time() > 5 * 60 or attempt == 1:
+                break
+            time.sleep(20)
+        self._token = (tok, min(exp, time.time() + 45 * 60))
         return tok
 
     def me(self) -> str:

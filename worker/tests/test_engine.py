@@ -795,3 +795,17 @@ def test_commit_never_takes_node_modules_or_coverage_and_untracks_old_ones(tmp_p
     assert gitops.commit_all(repo, "fix")
     tracked = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True).stdout
     assert "node_modules" not in tracked and "coverage" not in tracked and "backend/app.js" in tracked and ".gitignore" in tracked
+
+
+def test_keep_out_sends_many_tracked_files_in_small_batches(monkeypatch, tmp_path):
+    """Thousands of tracked node_modules files must not become one command line (Windows: WinError 206)."""
+    sent = []
+
+    def fake_run(args, repo, env=None, check=True):
+        if args[0] == "ls-files":
+            return chr(10).join(f"backend/node_modules/pkg{i}/lib/file_number_{i}.js" for i in range(4000))
+        sent.append(sum(len(a) + 1 for a in args))
+        return ""
+    monkeypatch.setattr(gitops, "run", fake_run)
+    gitops.keep_out(tmp_path)
+    assert len(sent) > 1 and max(sent) < 20000
