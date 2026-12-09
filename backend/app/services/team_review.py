@@ -37,6 +37,7 @@ AREAS = {"specMatch": 25, "dbApi": 20, "ui": 15, "quality": 15, "tests": 10, "se
 AREA_LABEL = {"specMatch": "Spec match", "dbApi": "Database and API", "ui": "UI, colors, texts, translations", "quality": "Code quality", "tests": "Tests", "security": "Security", "git": "Git discipline"}
 
 # (number, title, week, what "done" means). App-specific lines are filled in by _criteria().
+DEV_SPRINT = (os.getenv("TEAMPULSE_DEV_SPRINT") or "Lawyer AI" + chr(92) + "Sprint5").strip()   # the sprint TeamPulse puts a developer's PBIs and sub-tasks in
 ITEMS = [
     (1, "Project setup, CI pipeline, lint rules", 1, "Repo has main (protected), development and feature/<item-id>-<name> branches; CI pipeline runs lint and tests on every PR; lint rules for Flutter (null safety, no print) and Node.js 20/Express; environment variables for all config."),
     (2, "Database schema and migrations", 1, "PostgreSQL schema and migrations match the spec tables, columns, check constraints and indexes exactly."),
@@ -352,7 +353,7 @@ class TeamReview(ClaudeDevMixin):
         made = 0
         for it in self.plan_items(app):
             rec = st["items"].get(str(it["n"]))
-            if not rec or not rec.get("id") or rec.get("subsDone"):
+            if not rec or not rec.get("id") or (rec.get("subsDone") and rec.get("sprint") == DEV_SPRINT):
                 continue
             who = cfg.get("email") or ""
             if not who:   # no e-mail configured here: the PBI's own assignee is the developer
@@ -376,6 +377,20 @@ class TeamReview(ClaudeDevMixin):
                 rec.setdefault("subs", []).append({"id": r.get("id"), "title": t[:200]})
                 made += 1
             rec["subsDone"] = ok
+            if ok:   # the PBI and its sub-tasks move to the current sprint
+                moved = set(rec.get("moved") or [])
+                for wid in [rec["id"], *[x.get("id") for x in rec.get("subs", [])]]:
+                    if not wid or wid in moved:
+                        continue
+                    try:
+                        await self.client.set_work_item_iteration(ORG, wid, DEV_SPRINT)
+                        moved.add(wid)
+                    except Exception as exc:  # noqa: BLE001 - tried again on the next check
+                        log.warning("work item %s could not be moved to %s (%s)", wid, DEV_SPRINT, type(exc).__name__)
+                        ok = False
+                        break
+                rec["moved"] = sorted(moved)
+                rec["sprint"] = DEV_SPRINT if ok else rec.get("sprint")
             self.save()
             if not ok:
                 break
@@ -1342,9 +1357,25 @@ class TeamReview(ClaudeDevMixin):
         return {"live": self.live, "manager": MANAGER, "apps": apps,
                 "outbox": [{k: v for k, v in o.items() if k != "html"} | {"preview": o["html"][:30000]} for o in self.state["outbox"][:15]]}
 
+    async def azure_chat(self, text: str) -> str:
+        """The admin's full Azure DevOps access from the chat: Claude plans the calls, TeamPulse runs them with the admin's Azure sign-in."""
+        from .azure_ops import AzureOps
+        people = {c["owner"]: c["email"] for c in self.apps.values() if c.get("email") and c.get("owner")}
+        if MANAGER:
+            people["Madhavan (the admin)"] = MANAGER
+        ops = AzureOps(self.client._http, self.client._token_provider, self._ask, people, self.store)
+        try:
+            return await ops.run(text)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("azure chat failed (%s)", type(exc).__name__)
+            return f"I could not finish that in Azure DevOps ({type(exc).__name__}). Check the worker PC's Azure sign-in, then say it again."
+
     async def chat(self, text: str) -> str | None:
         """Chat commands (admins). None = not a TeamPulse command, so the normal chat answers."""
         t = text.strip().lower()
+        from .azure_ops import wants_azure
+        if wants_azure(text) and not re.search(r"\b(go live|test mode|manager summary|progress report|short status|setup guide)\b", t) and not re.match(r"^\s*(create|make) (the )?work ?items?\s*\W*$", t):
+            return await self.azure_chat(text)   # create / read / update / delete anything in Azure DevOps, in plain words
         if not (re.search(r"\b(team ?pulse|team review)\b", t) or any(a.lower() in t or a.lower().replace(" ", "") in t.replace(" ", "") for a in self.apps)):
             return None
         if re.search(r"\b(ideas?|innovative|sheet|spreadsheet|similar|simillar|who (wrote|write|suggested)|people (wrote|write))\b", t):

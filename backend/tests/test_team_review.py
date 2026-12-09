@@ -43,6 +43,9 @@ class FakeClient:
     async def get_work_items(self, *a, **k):
         return []
 
+    async def set_work_item_iteration(self, org, wid, path):
+        self.moved = [*getattr(self, "moved", []), (wid, path)]
+
     async def get_repository(self, org, project, repo):
         if repo in getattr(self, "repos", {"DoseCircle", "UseItUp"}):
             return {"webUrl": "u"}
