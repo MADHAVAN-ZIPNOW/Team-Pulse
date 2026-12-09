@@ -1,0 +1,48 @@
+{
+ "c22095a2b8f7": {
+  "project": "Lawyer AI",
+  "repo_id": "5c9d00e6-4daf-4cc2-9db2-b838fc812d73",
+  "repo": "farmerapp",
+  "pbi": 2218,
+  "tasks": [
+   2220,
+   2221,
+   2219,
+   2224,
+   2226,
+   2222,
+   2227,
+   2225,
+   2223
+  ],
+  "prs": [
+   {
+    "id": 542,
+    "source": "feature/2218-farmerapp-4-core-feature-api",
+    "target": "development",
+    "created": 1796820999.8672414,
+    "stage": "dev",
+    "lines": 1232,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/542",
+    "threads": [],
+    "conflict_tries": 1,
+    "conflict_ts": 1796821003.5968423,
+    "result": "completed",
+    "closed": true
+   },
+   {
+    "id": 615,
+    "source": "development",
+    "target": "main",
+    "created": 1796821417.3465672,
+    "stage": "release",
+    "lines": 0,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/615",
+    "threads": []
+   }
+  ],
+  "released": true,
+  "goal": "[FarmerApp] 4. Core feature API\nFarmerApp item 4 of 8, owner Claude. Due 2026-12-07. Final end date for the whole project: 2026-12-08.",
+  "live_sent": "[{\"created\": 1796821417.3465672, \"id\": 615, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 0}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"active\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/615\"}]"
+ }
+}

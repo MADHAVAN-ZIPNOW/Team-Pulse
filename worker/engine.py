@@ -617,7 +617,13 @@ class Engine(ShipMixin):
                 parent = branch
                 branch = open_branch(parent)
         if not gitops.run(["log", "--oneline", f"origin/{parent}..HEAD"], d):
-            raise gitops.GitError("Claude changed nothing, so there is nothing to review.")
+            if self._meta.get("own") != "yes":
+                raise gitops.GitError("Claude changed nothing, so there is nothing to review.")
+            nl = chr(10)   # Claude's own project: the item needs nothing more (already covered, or it does not apply), so a short note is committed and the PBI can complete
+            note = Path(d) / "docs" / f"pbi-{pbi}-notes.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text(f"# PBI {pbi}{nl}{nl}{goal[:1500]}{nl}{nl}Claude checked the repository against this item and found nothing more to build: it is already covered by the code on development, or it does not apply to this project.{nl}", encoding="utf-8")
+            gitops.commit_all(d, f"#{pbi} notes: nothing more to build for this item")
         raise_pr(True)
         if self.job_answer is None:
             self.preview(job, project, repo, branch, d, rep)

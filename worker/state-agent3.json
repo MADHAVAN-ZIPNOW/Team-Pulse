@@ -1,0 +1,34 @@
+{
+ "4eec311b4f16": {
+  "project": "Lawyer AI",
+  "repo_id": "5c9d00e6-4daf-4cc2-9db2-b838fc812d73",
+  "repo": "farmerapp",
+  "pbi": 2228,
+  "tasks": [
+   2237,
+   2233,
+   2232,
+   2231,
+   2236,
+   2229,
+   2235,
+   2234,
+   2230
+  ],
+  "prs": [
+   {
+    "id": 579,
+    "source": "feature/2228-farmerapp-5-mobile-ui-screens",
+    "target": "development",
+    "created": 1796821225.8570085,
+    "stage": "dev",
+    "lines": 2062,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/579",
+    "threads": []
+   }
+  ],
+  "released": false,
+  "goal": "[FarmerApp] 5. Mobile UI screens (Flutter app, one state solution: Provider or Riverpod)\nFarmerApp item 5 of 8, owner Claude. Due 2026-12-08. Final end date for the whole project: 2026-12-08.",
+  "live_sent": "[{\"created\": 1796821225.8570085, \"id\": 579, \"lines\": 2062, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 0}], \"source\": \"feature/2228-farmerapp-5-mobile-ui-screens\", \"stage\": \"dev\", \"status\": \"active\", \"target\": \"development\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/579\"}]"
+ }
+}
