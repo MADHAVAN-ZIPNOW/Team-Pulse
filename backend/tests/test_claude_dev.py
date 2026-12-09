@@ -384,3 +384,31 @@ def test_done_task_without_a_noted_branch_is_merged_from_the_latest_review(tmp_p
     st["tasks"] = {"77": {"stage": "may-pr-develop", "status": "DONE"}}
     asyncio.run(t.claude_drive("Farm"))
     assert merged == ["feature/1-x"]
+
+
+def test_free_merge_merges_in_order_and_moves_a_stacked_part_to_development_when_its_base_is_merged(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops.", 4, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+    t.jobs = Jobs()
+    pr = lambda i, s, g: {"pullRequestId": i, "sourceRefName": "refs/heads/" + s, "targetRefName": "refs/heads/" + g}  # noqa: E731
+    prs = [pr(9, "development", "main"), pr(7, "feature/5-b-part2", "feature/5-b"), pr(6, "feature/5-b", "development"), pr(5, "someone/else", "development")]
+
+    async def lst(*a, **k):
+        return list(prs)
+
+    async def settarget(org, project, repo, pid, target):
+        for p in prs:
+            if p["pullRequestId"] == pid:
+                p["targetRefName"] = "refs/heads/" + target
+    t.client.list_pull_requests, t.client.set_pull_request_target = lst, settarget
+    done = []
+
+    async def ask(app, src, tgt, quiet=False):
+        done.append((src, tgt, quiet))
+        prs[:] = [p for p in prs if not (cd.branch_name(p["sourceRefName"]) == src and cd.branch_name(p["targetRefName"]) == tgt)]
+        return "merged"
+    t.claude_ask = ask
+    assert asyncio.run(t.claude_free_merge("Farm")) == 3
+    assert done == [("feature/5-b", "development", True), ("feature/5-b-part2", "development", True), ("development", "main", True)]   # base, then its part, then the release; a stranger's PR is left alone

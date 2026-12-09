@@ -412,6 +412,10 @@ class AzureDevOpsClient:
         except ValueError:
             return {}
 
+    async def set_pull_request_target(self, organization: str, project: str, repository: str, pr_id: int, target: str) -> None:
+        """Moves a pull request to another target branch (a stacked part whose base was merged now targets development)."""
+        await self._write("PATCH", f"{self._pr_base(organization, project, repository)}/{int(pr_id)}", {"targetRefName": f"refs/heads/{target}"})
+
     async def delete_work_item(self, organization: str, project: str, work_item_id: int) -> None:
         """Moves the work item to the project's recycle bin (it can be restored there); it is not destroyed."""
         await self._write("DELETE", build_url(organization, "wit", "workitems", str(int(work_item_id)), project=project))

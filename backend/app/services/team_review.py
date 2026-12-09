@@ -958,9 +958,10 @@ class TeamReview(ClaudeDevMixin):
                 out.append(f"Task #{m.group(1)} is in development now; TeamPulse will review development before a Pull Request to main is allowed.")
         if src == "development" and tgt == "main" and status == "completed" and (prev is None or prev.get("status") != "completed"):
             for tid, rec in tasks.items():
-                if rec.get("stage") == "may-pr-main":
+                from .claude_dev import FREE_MERGE
+                if rec.get("stage") == "may-pr-main" or (self.is_ai(app) and FREE_MERGE and rec.get("stage") != "complete"):
                     rec["stage"] = "complete"
-                    out.append(f"Task #{tid} is complete: merged to main after TeamPulse confirmed it.")
+                    out.append(f"Task #{tid} is complete: merged to main.")
                 elif rec.get("stage") in ("building", "may-pr-develop", "in-develop"):
                     note = f"development was merged into main while task #{tid} was not yet verified by TeamPulse (stage {rec.get('stage')})."
                     out.append(note)
@@ -1320,7 +1321,11 @@ class TeamReview(ClaudeDevMixin):
                     await self.dev_subtasks(app)   # the developer's PBIs get their sub-tasks (1 hour each, assigned)
                 await self.watch_events(app)
                 new_prs = await self.check_pull_requests(app)
-                out.append(await self.review(app, force=force or bool(new_prs), reason="pull request" if new_prs else reason))
+                from .claude_dev import FREE_MERGE
+                if self.is_ai(app) and FREE_MERGE:
+                    out.append({"app": app, "status": "free-merge", "message": "no review gate: Claude's pull requests are merged as they come"})
+                else:
+                    out.append(await self.review(app, force=force or bool(new_prs), reason="pull request" if new_prs else reason))
                 if self.is_ai(app):  # Claude's project: hand the worker the next work item, and deploy when everything is on main
                     await self.claude_drive(app)
                     await self.claude_deploy(app)
