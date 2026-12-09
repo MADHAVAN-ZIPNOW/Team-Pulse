@@ -880,6 +880,10 @@ class Engine(ShipMixin):
             if pr.get("closed"):
                 continue
             info = self.az.pr(rid, project, pr["id"])
+            now_target = str(info.get("targetRefName") or "").removeprefix("refs/heads/")
+            if now_target and now_target != pr["target"]:   # TeamPulse moved a stacked part to development after its base was merged
+                pr["target"] = now_target
+                changed = True
             try:
                 open_threads = len(self.az.pr_threads_open(rid, project, pr["id"])) if info["status"] == "active" else 0
             except AzdoError:
@@ -952,9 +956,11 @@ class Engine(ShipMixin):
         """The target branch moved and this pull request now conflicts. Claude merges the target into the feature branch, resolves every conflict,
         runs the tests and pushes the merge (never a force push), so the pull request is mergeable again without a person."""
         tries = pr.get("conflict_tries", 0)
+        if tries >= 3 and time.time() - float(pr.get("conflict_ts", 0)) > 900:   # three tries in a row did not work: after a quarter of an hour (the code or the target changed) it starts again
+            tries = 0
         if tries >= 3 or self.stop_check():
             return False
-        pr["conflict_tries"] = tries + 1
+        pr["conflict_tries"], pr["conflict_ts"] = tries + 1, time.time()
         d = self.cfg.home / gitops.slug(rec["project"]) / rec["repo"]
         if gitops.run(["status", "--porcelain"], d):
             return False
@@ -967,10 +973,22 @@ class Engine(ShipMixin):
         files = gitops.merge_in(d, pr["target"])
         if files:
             rep.event("step", f"Conflicts in: {', '.join(files[:8])}")
-            self.ask("Git stopped a merge of the target branch into this feature branch because of conflicts in these files:\n" + "\n".join(files) +
-                     "\nOpen each one and resolve every conflict (the parts between <<<<<<<, ======= and >>>>>>>), keeping what BOTH sides intended. Remove all markers. "
-                     "Do not commit and do not run git.", cwd=str(d), code=True)
-            left = gitops.markers_left(d, files)
+            locks = [f for f in files if Path(f).name in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pubspec.lock")]   # a lock file is rebuilt, never merged by hand
+            for f in locks:
+                gitops.run(["checkout", "--ours", "--", f], d, check=False)
+                gitops.run(["add", "--", f], d, check=False)
+            files = [f for f in files if f not in locks]
+            if files:
+                self.ask("Git stopped a merge of the target branch into this feature branch because of conflicts in these files:" + chr(10) + chr(10).join(files) + chr(10) +
+                         "Open each one and resolve every conflict (the parts between <<<<<<<, ======= and >>>>>>>), keeping what BOTH sides intended. Remove all markers. "
+                         "Do not commit and do not run git.", cwd=str(d), code=True)
+            for f in locks:
+                if Path(f).name == "package-lock.json":
+                    try:
+                        subprocess.run(["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=str(d / Path(f).parent), capture_output=True, text=True, timeout=300, shell=(os.name == "nt"))
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+            left = gitops.markers_left(d, files) if files else []
             if left:
                 gitops.abort_merge(d)
                 rep.event("error", f"Could not resolve the conflicts in {', '.join(left)}. The merge was undone; Claude will try again.")

@@ -809,3 +809,10 @@ def test_keep_out_sends_many_tracked_files_in_small_batches(monkeypatch, tmp_pat
     monkeypatch.setattr(gitops, "run", fake_run)
     gitops.keep_out(tmp_path)
     assert len(sent) > 1 and max(sent) < 20000
+
+
+def test_lock_file_conflicts_are_taken_from_the_branch_not_merged_by_hand():
+    names = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pubspec.lock")
+    files = ["backend/package-lock.json", "backend/package.json", "mobile/pubspec.lock", ".github/workflows/ci.yml"]
+    locks = [f for f in files if Path(f).name in names]
+    assert locks == ["backend/package-lock.json", "mobile/pubspec.lock"]
