@@ -340,7 +340,11 @@ class ClaudeDevMixin:
             ready = sorted((0 if tgt == "development" else 1, int(p["pullRequestId"]), src, tgt) for src, tgt, p in rows
                            if (src.startswith("feature/") and tgt == "development") or (src == "development" and tgt == "main" and not features_left))
             progressed = False
-            for _k, _pid, src, tgt in ready:
+            cl = self._cl(app)  # type: ignore[attr-defined]
+            clean = {int(p["pullRequestId"]) for _s, _t, p in rows if str(p.get("mergeStatus", "")) == "succeeded"}
+            for _k, pid, src, tgt in ready:
+                if pid in clean and pid in cl["approved"]:   # it was approved while it still had conflicts and did not complete: complete it again now that it can
+                    cl["approved"] = [x for x in cl["approved"] if x != pid]
                 if await self.claude_ask(app, src, tgt, quiet=True) == "merged":
                     merged += 1
                     progressed = True

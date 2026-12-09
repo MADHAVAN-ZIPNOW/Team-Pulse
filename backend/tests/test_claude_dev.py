@@ -412,3 +412,25 @@ def test_free_merge_merges_in_order_and_moves_a_stacked_part_to_development_when
     t.claude_ask = ask
     assert asyncio.run(t.claude_free_merge("Farm")) == 3
     assert done == [("feature/5-b", "development", True), ("feature/5-b-part2", "development", True), ("development", "main", True)]   # base, then its part, then the release; a stranger's PR is left alone
+
+
+def test_free_merge_tries_again_for_a_pr_that_was_approved_while_it_had_conflicts(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops.", 4, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+    t.jobs = Jobs()
+    prs = [{"pullRequestId": 7, "sourceRefName": "refs/heads/feature/5-b-part2", "targetRefName": "refs/heads/development", "mergeStatus": "succeeded"}]
+
+    async def lst(*a, **k):
+        return list(prs)
+    t.client.list_pull_requests = lst
+    t._cl("Farm")["approved"] = [7]
+    seen = []
+
+    async def ask(app, src, tgt, quiet=False):
+        seen.append(7 in t._cl("Farm")["approved"])
+        return "not-yet"
+    t.claude_ask = ask
+    asyncio.run(t.claude_free_merge("Farm"))
+    assert seen and seen[0] is False   # the old "approved" note was cleared, so it is completed again
