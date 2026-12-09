@@ -772,3 +772,26 @@ def test_ship_reads_keys_with_spaces_and_maps_the_github_repo(tmp_path, monkeypa
     f = tmp_path / ".env"
     f.write_text("RENDER_API_KEY = abc123 \nGIT_TOKEN=tok\n", encoding="utf-8")
     assert ship._env_file(f, "RENDER_API_KEY") == "abc123" and ship._env_file(f, "GIT_TOKEN") == "tok"
+
+
+def test_commit_never_takes_node_modules_or_coverage_and_untracks_old_ones(tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    git("init", "-q", "-b", "main", cwd=repo)
+    git("config", "user.email", "a@b.c", cwd=repo)
+    git("config", "user.name", "a", cwd=repo)
+    (repo / "README.md").write_text("x")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    git("checkout", "-q", "-b", "feature/1-x", cwd=repo)
+    (repo / "backend" / "node_modules" / "pkg").mkdir(parents=True)
+    (repo / "backend" / "node_modules" / "pkg" / "i.js").write_text("x")
+    (repo / "backend" / "coverage").mkdir()
+    (repo / "backend" / "coverage" / "c.json").write_text("{}")
+    (repo / "backend" / "app.js").write_text("ok")
+    git("add", "-f", "-A", cwd=repo)                       # an earlier commit let them in
+    git("commit", "-q", "-m", "bad", cwd=repo)
+    (repo / "backend" / "app.js").write_text("ok2")
+    assert gitops.commit_all(repo, "fix")
+    tracked = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True).stdout
+    assert "node_modules" not in tracked and "coverage" not in tracked and "backend/app.js" in tracked and ".gitignore" in tracked

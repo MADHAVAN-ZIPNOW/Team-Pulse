@@ -51,9 +51,26 @@ def changed_lines(repo: str | Path, base: str) -> int:
     return sum(int(n) for n in re.findall(r"(\d+) (?:insertion|deletion)", out))
 
 
+GENERATED = ("**/node_modules/", "**/coverage/", "**/.dart_tool/", "**/.gradle/", "**/__pycache__/", "*.log")   # never part of a commit: they are rebuilt from the lock files
+
+
+def keep_out(repo: str | Path) -> None:
+    """A good developer never commits installed packages or generated output: make sure the root .gitignore names them, and take out of the index what an earlier commit let in."""
+    gi = Path(repo) / ".gitignore"
+    have = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
+    missing = [g for g in GENERATED if g not in have and g.removeprefix("**/") not in have]
+    if missing:
+        gi.write_text(chr(10).join([*have, *missing]) + chr(10), encoding="utf-8")
+    tracked = run(["ls-files", "--", "*node_modules/*", "*/coverage/*", "coverage/*", "*/.dart_tool/*", "*/.gradle/*"], repo, check=False)
+    paths = [t.strip('"') for t in tracked.splitlines() if t.strip()]
+    if paths:
+        run(["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *paths[:5000]], repo, check=False)
+
+
 def commit_all(repo: str | Path, message: str) -> str | None:
     """Commits everything changed and returns the short sha (None when nothing changed). Only on a feature branch."""
     guard(repo)
+    keep_out(repo)
     run(["add", "-A"], repo)
     if not run(["status", "--porcelain"], repo):
         return None
