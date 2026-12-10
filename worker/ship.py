@@ -224,7 +224,10 @@ class ShipMixin:
             repo = gh.create_repo(name, private=os.getenv("GITHUB_PRIVATE", "1") != "0")
             rep.event("step", f"Created the GitHub repository {repo['full']}", url=repo["url"])
         gitops.run(["remote", "set-url", "origin", repo["clone"]], d)
-        gitops.run(["push", "-f", "origin", "main"], d, gh.git_env())
+        gitops.run(["checkout", "-q", "--orphan", "release"], d)   # the shallow copy cannot be pushed as it is: the current main goes up as one clean commit
+        gitops.run(["add", "-A"], d)
+        gitops.run(["-c", "user.name=Claude (DTEK Automation)", "-c", "user.email=noreply@anthropic.com", "commit", "-q", "-m", f"{name}: main from Azure Repos", "--allow-empty"], d)
+        gitops.run(["push", "-f", "origin", "release:main"], d, gh.git_env())
         rep.event("push", f"Copied main to {repo['url']}", url=repo["url"])
         st = self.state()
         st.setdefault("_github", {})[name] = {**(rec or {}), "url": repo["url"], "clone": repo["clone"], "dir": str(d), "t": time.time()}
