@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import time
 import urllib.error
@@ -116,11 +117,17 @@ class Render:
                 return {"id": s["id"], "name": s["name"], "url": (s.get("serviceDetails") or {}).get("url", "")}
         return None
 
-    def create(self, name: str, repo_url: str, branch: str = "main") -> dict[str, Any]:
+    def set_env(self, service_id: str, env: dict[str, str]) -> None:
+        """Replaces the service's environment variables with these (Render keeps them private)."""
+        if env:
+            self._call("PUT", f"/services/{service_id}/env-vars", [{"key": k, "value": v} for k, v in env.items()])
+
+    def create(self, name: str, repo_url: str, branch: str = "main", env: dict[str, str] | None = None) -> dict[str, Any]:
         owner = self._call("GET", "/owners?limit=1")[0]["owner"]["id"]
         # always the free plan: Claude never creates anything that costs money
         r = self._call("POST", "/services", {
             "type": "web_service", "name": name, "ownerId": owner, "repo": repo_url, "branch": branch, "autoDeploy": "yes",
+            "envVars": [{"key": k, "value": v} for k, v in (env or {}).items()],
             "serviceDetails": {"runtime": "docker", "plan": "free", "region": os.getenv("RENDER_REGION", "oregon"),
                                "envSpecificDetails": {"dockerfilePath": "./Dockerfile", "dockerContext": "."}},
         })
@@ -281,13 +288,16 @@ class ShipMixin:
                 gitops.run(["add", "-A"], d)
                 gitops.run(["-c", "user.name=Claude (DTEK Automation)", "-c", "user.email=noreply@anthropic.com", "commit", "-q", "-m", "Add Dockerfile for Render\n\nCo-Authored-By: Claude <noreply@anthropic.com>"], d)
                 gitops.run(["push", "origin", "main"], d, gh.git_env())
+        env = rec.get("env") or self._render_env(d)   # the app's own settings from .env.example: random secrets, production mode, placeholders for third-party keys (kept, so the secrets stay the same on every deploy)
+        rec["env"] = env
         svc = rn.find_by_repo(rec["clone"]) if not rec.get("render_id") else {"id": rec["render_id"], "name": name, "url": rec.get("render_url", "")}
         if svc:
             rep.event("step", f"{name} already has the Render service {svc['name']}, so Claude redeploys that one.")
+            rn.set_env(svc["id"], env)
             rn.deploy(svc["id"])
         else:
             self.confirm("Render", f"I will create a new Render web service named {name} from {rec['url']} and deploy it. It runs on Render's FREE plan, so it costs nothing (it sleeps when nobody uses it and wakes in about a minute). Nothing is created until you approve.", rep)
-            svc = rn.create(name, rec["clone"])
+            svc = rn.create(name, rec["clone"], env=env)
             rep.event("step", f"Created the Render service {svc['name']}. Render is building it now.")
         rec["render_id"], rec["render_url"] = svc["id"], svc.get("url", "")
         self.save({**self.state(), "_github": {**self.state().get("_github", {}), name: rec}})
@@ -307,6 +317,33 @@ class ShipMixin:
             time.sleep(self.ship_poll)
             waited += self.ship_poll
         raise ShipError(f"The Render deploy is still {status or 'starting'} after {round(self.ship_wait / 60)} minutes. It keeps going on Render; check the service there.")
+
+    @staticmethod
+    def _render_env(d: Path) -> dict[str, str]:
+        """The environment a project needs on Render, read from its .env.example (backend/ or the root): a secret gets a random value, NODE_ENV is production, a value that is
+        already filled in (a token lifetime, for example) is kept, and a key from a third-party service the admin has not given gets a clearly marked placeholder."""
+        import secrets as _secrets
+        out: dict[str, str] = {}
+        for f in (d / "backend" / ".env.example", d / ".env.example"):
+            if not f.is_file():
+                continue
+            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "=" not in line or line.lstrip().startswith("#"):
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip().strip('"')
+                if not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) or k == "PORT" or k in out:
+                    continue
+                if k == "NODE_ENV":
+                    out[k] = "production"
+                elif v:
+                    out[k] = v
+                elif any(w in k for w in ("SECRET", "PASSWORD", "SALT")):
+                    out[k] = _secrets.token_hex(32)
+                else:
+                    out[k] = "not-configured"
+            break
+        return out
 
     def _rules(self) -> str:
         from engine import RULES  # noqa: PLC0415 - engine imports this module

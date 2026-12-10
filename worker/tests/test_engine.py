@@ -823,3 +823,12 @@ def test_env_file_last_line_wins(tmp_path):
     f = tmp_path / ".env"
     f.write_text("A=1\nGIT_TOKEN=old\nB=2\n GIT_TOKEN = \"new\"\n", encoding="utf-8")
     assert ship._env_file(f, "GIT_TOKEN") == "new" and ship._env_file(f, "A") == "1" and ship._env_file(f, "NOPE") == ""
+
+
+def test_render_env_from_the_example_file(tmp_path):
+    import ship
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / ".env.example").write_text("# c\nNODE_ENV=development\nPORT=3000\nDATABASE_URL=postgres://localhost:5432/x\nJWT_ACCESS_SECRET=\nJWT_REFRESH_SECRET=\nJWT_ACCESS_TTL=15m\nWEATHER_API_KEY=\n", encoding="utf-8")
+    env = ship.ShipMixin._render_env(tmp_path)
+    assert env["NODE_ENV"] == "production" and "PORT" not in env and env["JWT_ACCESS_TTL"] == "15m" and env["DATABASE_URL"].startswith("postgres://")
+    assert len(env["JWT_ACCESS_SECRET"]) == 64 and env["JWT_ACCESS_SECRET"] != env["JWT_REFRESH_SECRET"] and env["WEATHER_API_KEY"] == "not-configured"
