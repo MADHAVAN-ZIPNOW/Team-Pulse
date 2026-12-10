@@ -414,11 +414,20 @@ class ClaudeDevMixin:
         st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
         plan = self.plan_items(app)  # type: ignore[attr-defined]
         done = all((st.get("tasks", {}).get(str((st["items"].get(str(p["n"])) or {}).get("id"))) or {}).get("stage") == "complete" for p in plan)
+        if cl.get("deploy") and cl["deploy"] != "queued" and plan and done and int(cl.get("deploy_tries", 0)) < 6:   # a deploy that failed is tried again (up to six times): a timeout or a blip must not end the project
+            try:
+                last = await self.jobs.get(cl["deploy"])  # type: ignore[union-attr]
+            except Exception:  # noqa: BLE001
+                last = {}
+            if last.get("state") == "failed":
+                cl["deploy_tries"] = int(cl.get("deploy_tries", 0)) + 1
+                cl["deploy"], cl["deploy_mailed"] = "", False
+                self.save()  # type: ignore[attr-defined]
         if not plan or not done or cl.get("deploy"):
             return {"app": app, "deploy": cl.get("deploy") or None}
         job = await self.jobs.create("auto", f"Deploy {app} to Render", PROJECT, self._by(),
                                      {"ship": "mirror", "repo": self.apps[app]["repo"], "app": re.sub(r"[^A-Za-z0-9-]+", "-", app).strip("-").lower(),  # type: ignore[attr-defined]
-                                      "key": f"{PROJECT}:{app}:deploy", "approved": "yes"})
+                                      "key": f"{PROJECT}:{app}:deploy" + (f":r{cl['deploy_tries']}" if cl.get("deploy_tries") else ""), "approved": "yes"})
         cl["deploy"] = job.get("id", "queued")
         self.save()  # type: ignore[attr-defined]
         return {"app": app, "deploy": cl["deploy"]}

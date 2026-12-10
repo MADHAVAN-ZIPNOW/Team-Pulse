@@ -38,11 +38,57 @@
     "stage": "release",
     "lines": 0,
     "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/615",
-    "threads": []
+    "threads": [],
+    "result": "completed",
+    "closed": true
    }
   ],
   "released": true,
   "goal": "[FarmerApp] 4. Core feature API\nFarmerApp item 4 of 8, owner Claude. Due 2026-12-07. Final end date for the whole project: 2026-12-08.",
-  "live_sent": "[{\"created\": 1796821417.3465672, \"id\": 615, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 0}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"active\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/615\"}]"
+  "live_sent": "[{\"created\": 1796821417.3465672, \"id\": 615, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 10}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"completed\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/615\"}]",
+  "finished": true
+ },
+ "bdc82fcad892": {
+  "project": "Lawyer AI",
+  "repo_id": "5c9d00e6-4daf-4cc2-9db2-b838fc812d73",
+  "repo": "farmerapp",
+  "pbi": 2246,
+  "tasks": [
+   2252,
+   2253,
+   2248,
+   2250,
+   2254
+  ],
+  "prs": [
+   {
+    "id": 781,
+    "source": "feature/2246-farmerapp-7-tests-and",
+    "target": "development",
+    "created": 1796822783.6980212,
+    "stage": "dev",
+    "lines": 405,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/781",
+    "threads": [],
+    "result": "completed",
+    "closed": true
+   },
+   {
+    "id": 855,
+    "source": "development",
+    "target": "main",
+    "created": 1796823546.78503,
+    "stage": "release",
+    "lines": 0,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/855",
+    "threads": [],
+    "result": "completed",
+    "closed": true
+   }
+  ],
+  "released": true,
+  "goal": "[FarmerApp] 7. Tests and documentation\nFarmerApp item 7 of 8, owner Claude. Due 2026-12-08. Final end date for the whole project: 2026-12-08.",
+  "live_sent": "[{\"created\": 1796823546.78503, \"id\": 855, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 10}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"completed\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/855\"}]",
+  "finished": true
  }
 }

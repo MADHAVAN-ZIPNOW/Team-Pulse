@@ -206,7 +206,7 @@ class ShipMixin:
         if d.exists():
             shutil.rmtree(d, ignore_errors=True)
         d.parent.mkdir(parents=True, exist_ok=True)
-        gitops.run(["clone", "-q", "--branch", "main", az_repo["remoteUrl"], str(d)], d.parent, self.az.git_env())
+        gitops.run(["clone", "-q", "--depth", "1", "--single-branch", "--branch", "main", az_repo["remoteUrl"], str(d)], d.parent, self.az.git_env())   # only the current main: the full history of the working branches is hundreds of MB and timed out
         rep.event("step", f"Copied main of {repo_name} from Azure Repos")
         rec = self.state().get("_github", {}).get(name)
         if rec and rec.get("clone"):

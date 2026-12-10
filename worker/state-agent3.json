@@ -24,11 +24,69 @@
     "stage": "dev",
     "lines": 2062,
     "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/579",
-    "threads": []
+    "threads": [],
+    "result": "completed",
+    "closed": true
+   },
+   {
+    "id": 666,
+    "source": "development",
+    "target": "main",
+    "created": 1796821828.0067449,
+    "stage": "release",
+    "lines": 0,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/666",
+    "threads": [],
+    "result": "completed",
+    "closed": true
    }
   ],
-  "released": false,
+  "released": true,
   "goal": "[FarmerApp] 5. Mobile UI screens (Flutter app, one state solution: Provider or Riverpod)\nFarmerApp item 5 of 8, owner Claude. Due 2026-12-08. Final end date for the whole project: 2026-12-08.",
-  "live_sent": "[{\"created\": 1796821225.8570085, \"id\": 579, \"lines\": 2062, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 0}], \"source\": \"feature/2228-farmerapp-5-mobile-ui-screens\", \"stage\": \"dev\", \"status\": \"active\", \"target\": \"development\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/579\"}]"
+  "live_sent": "[{\"created\": 1796821828.0067449, \"id\": 666, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Eazhumalai Kaliyaperumal\", \"required\": false, \"vote\": 0}, {\"name\": \"Dhamu Thangadurai\", \"required\": false, \"vote\": 0}, {\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 10}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"completed\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/666\"}]",
+  "finished": true
+ },
+ "eff8067658af": {
+  "project": "Lawyer AI",
+  "repo_id": "5c9d00e6-4daf-4cc2-9db2-b838fc812d73",
+  "repo": "farmerapp",
+  "pbi": 2255,
+  "tasks": [
+   2258,
+   2261,
+   2256,
+   2259,
+   2257
+  ],
+  "prs": [
+   {
+    "id": 875,
+    "source": "feature/2255-farmerapp-8-demo-build",
+    "target": "development",
+    "created": 1796823939.940089,
+    "stage": "dev",
+    "lines": 460,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/875",
+    "threads": [],
+    "result": "completed",
+    "closed": true
+   },
+   {
+    "id": 878,
+    "source": "development",
+    "target": "main",
+    "created": 1796823986.0509222,
+    "stage": "release",
+    "lines": 0,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/878",
+    "threads": [],
+    "result": "completed",
+    "closed": true
+   }
+  ],
+  "released": true,
+  "goal": "[FarmerApp] 8. Demo build\nFarmerApp item 8 of 8, owner Claude. Due 2026-12-08. Final end date for the whole project: 2026-12-08.",
+  "live_sent": "[{\"created\": 1796823986.0509222, \"id\": 878, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 10}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"completed\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/878\"}]",
+  "finished": true
  }
 }

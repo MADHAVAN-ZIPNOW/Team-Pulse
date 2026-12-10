@@ -453,3 +453,22 @@ def test_four_pbis_are_with_the_agents_at_once_and_the_last_two_wait_for_the_res
     t._cl("Farm")["jobs"] = {}
     asyncio.run(t.claude_drive("Farm"))
     assert len(t.jobs.made) == 5                                              # PBI 7 starts; PBI 8 waits until 7 is on main
+
+
+def test_a_failed_deploy_is_tried_again_with_a_new_key(tmp_path):
+    from tests.test_team_review import make
+    t, m = make(tmp_path, live=True)
+    t.add_project("Farm", "Claude", "", "farm", "A platform for farmers to record crops.", 4, [{"title": "Login", "week": 1, "criteria": "Email login."}], "", 10)
+    asyncio.run(t.create_items("Farm", force=True))
+    st = t._app("Farm")
+    st["tasks"] = {str(st["items"]["1"]["id"]): {"stage": "complete"}}
+    t.jobs = Jobs()
+
+    async def get(jid):
+        return {"state": "failed"}
+    t.jobs.get = get
+    cl = t._cl("Farm")
+    cl["deploy"], cl["deploy_mailed"] = "old", True
+    out = asyncio.run(t.claude_deploy("Farm"))
+    assert out["deploy"] == "j1" and cl["deploy_tries"] == 1 and cl["deploy_mailed"] is False
+    assert t.jobs.made[0][2]["key"].endswith(":deploy:r1") and t.jobs.made[0][2]["ship"] == "mirror"

@@ -22,11 +22,26 @@
     "stage": "dev",
     "lines": 625,
     "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/507",
-    "threads": []
+    "threads": [],
+    "result": "completed",
+    "closed": true
+   },
+   {
+    "id": 672,
+    "source": "development",
+    "target": "main",
+    "created": 1796821870.0134296,
+    "stage": "release",
+    "lines": 0,
+    "url": "https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/672",
+    "threads": [],
+    "result": "completed",
+    "closed": true
    }
   ],
-  "released": false,
+  "released": true,
   "goal": "[FarmerApp] 3. Authentication API\nFarmerApp item 3 of 8, owner Claude. Due 2026-12-07. Final end date for the whole project: 2026-12-08.",
-  "live_sent": "[{\"created\": 1796820677.6073158, \"id\": 507, \"lines\": 625, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 0}], \"source\": \"feature/2210-farmerapp-3-authentication-api\", \"stage\": \"dev\", \"status\": \"active\", \"target\": \"development\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/507\"}]"
+  "live_sent": "[{\"created\": 1796821870.0134296, \"id\": 672, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Eazhumalai Kaliyaperumal\", \"required\": false, \"vote\": 0}, {\"name\": \"Dhamu Thangadurai\", \"required\": false, \"vote\": 0}, {\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 10}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"completed\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/672\"}]",
+  "finished": true
  }
 }
