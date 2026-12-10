@@ -88,5 +88,14 @@
   "goal": "[FarmerApp] 8. Demo build\nFarmerApp item 8 of 8, owner Claude. Due 2026-12-08. Final end date for the whole project: 2026-12-08.",
   "live_sent": "[{\"created\": 1796823986.0509222, \"id\": 878, \"lines\": 0, \"merge\": \"succeeded\", \"reviewers\": [{\"name\": \"Madhavan Vengadesan\", \"required\": false, \"vote\": 10}], \"source\": \"development\", \"stage\": \"release\", \"status\": \"completed\", \"target\": \"main\", \"threads\": 0, \"url\": \"https://dev.azure.com/dteksoftware/Lawyer%20AI/_git/farmerapp/pullrequest/878\"}]",
   "finished": true
- }
+ },
+ "_github": {
+  "farmer": {
+   "url": "https://github.com/MADHAVAN-ZIPNOW/farmer",
+   "clone": "https://github.com/MADHAVAN-ZIPNOW/farmer.git",
+   "dir": "D:\\M A D H A V A N\\DTEK\\Projects\\Automation\\Generated-agent3\\github\\farmer",
+   "t": 1796879822.1359887
+  }
+ },
+ "_github_last": "farmer"
 }
