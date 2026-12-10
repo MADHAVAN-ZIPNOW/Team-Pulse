@@ -414,7 +414,7 @@ class ClaudeDevMixin:
         st, cl = self._app(app), self._cl(app)  # type: ignore[attr-defined]
         plan = self.plan_items(app)  # type: ignore[attr-defined]
         done = all((st.get("tasks", {}).get(str((st["items"].get(str(p["n"])) or {}).get("id"))) or {}).get("stage") == "complete" for p in plan)
-        if cl.get("deploy") and cl["deploy"] != "queued" and plan and done and int(cl.get("deploy_tries", 0)) < 6:   # a deploy that failed is tried again (up to six times): a timeout or a blip must not end the project
+        if cl.get("deploy") and cl["deploy"] != "queued" and plan and done and int(cl.get("deploy_tries", 0)) < 20:   # a deploy that failed is tried again (up to twenty times): a timeout or a blip must not end the project
             try:
                 last = await self.jobs.get(cl["deploy"])  # type: ignore[union-attr]
             except Exception:  # noqa: BLE001
