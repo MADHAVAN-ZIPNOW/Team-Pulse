@@ -232,6 +232,8 @@ class ShipMixin:
         gitops.run(["add", "-A"], d)
         gitops.run(["-c", "user.name=Claude (DTEK Automation)", "-c", "user.email=noreply@anthropic.com", "commit", "-q", "-m", f"{name}: main from Azure Repos", "--allow-empty"], d)
         gitops.run(["push", "-f", "origin", "release:main"], d, gh.git_env())
+        gitops.run(["branch", "-f", "main", "release"], d)   # from here on main is the clean commit that is on GitHub, so later commits (the Dockerfile) push as a normal update
+        gitops.run(["checkout", "-q", "main"], d)
         rep.event("push", f"Copied main to {repo['url']}", url=repo["url"])
         st = self.state()
         st.setdefault("_github", {})[name] = {**(rec or {}), "url": repo["url"], "clone": repo["clone"], "dir": str(d), "t": time.time()}
