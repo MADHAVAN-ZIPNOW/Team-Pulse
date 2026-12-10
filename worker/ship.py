@@ -135,7 +135,8 @@ class Render:
         return {"id": s["id"], "name": s["name"], "url": (s.get("serviceDetails") or {}).get("url", "")}
 
     def deploy(self, service_id: str) -> str:
-        return str(self._call("POST", f"/services/{service_id}/deploys", {})["id"])
+        got = self._call("POST", f"/services/{service_id}/deploys", {}) or {}   # Render answers with no body when a deploy is already starting (a changed environment starts one)
+        return str(got.get("id", ""))
 
     def latest(self, service_id: str) -> tuple[str, str]:
         """(deploy id, status) of the newest deploy."""
