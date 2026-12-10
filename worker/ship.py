@@ -225,6 +225,10 @@ class ShipMixin:
             rep.event("step", f"Created the GitHub repository {repo['full']}", url=repo["url"])
         gitops.run(["remote", "set-url", "origin", repo["clone"]], d)
         gitops.run(["checkout", "-q", "--orphan", "release"], d)   # the shallow copy cannot be pushed as it is: the current main goes up as one clean commit
+        wf = d / ".github" / "workflows"
+        if wf.is_dir() and os.getenv("GITHUB_WORKFLOWS", "0") != "1":   # GitHub refuses a token without the `workflow` permission to push CI files: the copy leaves them out (they stay in Azure Repos)
+            shutil.rmtree(wf, ignore_errors=True)
+            rep.event("note", "The GitHub copy leaves out .github/workflows (the token has no Workflows permission); the CI file stays in Azure Repos.")
         gitops.run(["add", "-A"], d)
         gitops.run(["-c", "user.name=Claude (DTEK Automation)", "-c", "user.email=noreply@anthropic.com", "commit", "-q", "-m", f"{name}: main from Azure Repos", "--allow-empty"], d)
         gitops.run(["push", "-f", "origin", "release:main"], d, gh.git_env())
