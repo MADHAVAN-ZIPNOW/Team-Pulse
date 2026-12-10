@@ -816,3 +816,10 @@ def test_lock_file_conflicts_are_taken_from_the_branch_not_merged_by_hand():
     files = ["backend/package-lock.json", "backend/package.json", "mobile/pubspec.lock", ".github/workflows/ci.yml"]
     locks = [f for f in files if Path(f).name in names]
     assert locks == ["backend/package-lock.json", "mobile/pubspec.lock"]
+
+
+def test_env_file_last_line_wins(tmp_path):
+    import ship
+    f = tmp_path / ".env"
+    f.write_text("A=1\nGIT_TOKEN=old\nB=2\n GIT_TOKEN = \"new\"\n", encoding="utf-8")
+    assert ship._env_file(f, "GIT_TOKEN") == "new" and ship._env_file(f, "A") == "1" and ship._env_file(f, "NOPE") == ""

@@ -24,13 +24,14 @@ class ShipError(Exception):
 
 
 def _env_file(path: Path, key: str) -> str:
+    found = ""
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
             if "=" in line and not line.lstrip().startswith("#") and line.split("=", 1)[0].strip() == key:   # a space around the name or the = does not matter
-                return line.split("=", 1)[1].strip().strip('"')
+                found = line.split("=", 1)[1].strip().strip('"')   # the LAST line wins: a new value pasted at the end of the file replaces the old one
     except OSError:
         pass
-    return ""
+    return found
 
 
 def _http(method: str, url: str, headers: dict[str, str], body: dict | None = None) -> Any:
@@ -204,7 +205,12 @@ class ShipMixin:
             raise ShipError(f"The Azure repository {repo_name} was not found in {project}.")
         d = self.cfg.home / "github" / name
         if d.exists():
-            shutil.rmtree(d, ignore_errors=True)
+            def _writable(func: Any, path: str, _exc: Any) -> None:   # git keeps its pack files read-only on Windows: make them writable, then delete
+                os.chmod(path, 0o700)
+                func(path)
+            shutil.rmtree(d, onerror=_writable)
+            if d.exists():
+                raise ShipError(f"The old copy in {d} could not be removed.")
         d.parent.mkdir(parents=True, exist_ok=True)
         gitops.run(["clone", "-q", "--depth", "1", "--single-branch", "--branch", "main", az_repo["remoteUrl"], str(d)], d.parent, self.az.git_env())   # only the current main: the full history of the working branches is hundreds of MB and timed out
         rep.event("step", f"Copied main of {repo_name} from Azure Repos")
