@@ -673,7 +673,8 @@ class FakeRender:
     key = "k"
     def __init__(self, existing=None): self.existing, self.calls = existing, []
     def find_by_repo(self, url): return self.existing
-    def create(self, name, url, branch="main"): self.calls.append(("create", name)); return {"id": "srv-1", "name": name, "url": "https://x.onrender.com"}
+    def create(self, name, url, branch="main", env=None): self.calls.append(("create", name)); return {"id": "srv-1", "name": name, "url": "https://x.onrender.com"}
+    def set_env(self, sid, env): self.calls.append(("env", sid))
     def deploy(self, sid): self.calls.append(("deploy", sid)); return "d1"
     def latest(self, sid): return "d1", "live"
     def service_url(self, sid): return "https://x.onrender.com"

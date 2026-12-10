@@ -248,9 +248,10 @@ class ShipMixin:
         st["_github_last"] = name
         self.save(st)
         fdir = next((c.parent for c in [d / "pubspec.yaml", *sorted(d.glob("*/pubspec.yaml"))] if c.is_file()), None)   # the Flutter app may sit in a sub-folder such as mobile/
-        self.ship_deploy(name, {"text": ""}, rep)   # the live link first: the APK build takes 20+ minutes and must not hold it back
+        url = self.ship_deploy(name, {"text": ""}, rep, finish=False)   # the live link first: the APK build takes 20+ minutes and must not hold it back
         if fdir is not None:   # a Flutter project: also a signed-with-debug-key release APK for phones, attached to a GitHub release
             self._apk(fdir, repo, name, gh, rep)
+        rep.finish(True, f"Deployed. {name} is live at {url}" if url else f"Deployed {name}.")   # the job ends only now, so its mail carries the GitHub, live and APK links together
 
     def _apk(self, d: Path, repo: dict[str, str], name: str, gh: Github, rep: Any) -> None:
         import shutil as _sh
@@ -271,7 +272,7 @@ class ShipMixin:
         url = gh.release_with_file(repo["full"], time.strftime("v%Y.%m.%d-%H%M"), named)
         rep.event("step", f"Android APK published: {url}", url=url)
 
-    def ship_deploy(self, target: str, job: dict[str, Any], rep: Any) -> None:
+    def ship_deploy(self, target: str, job: dict[str, Any], rep: Any, finish: bool = True) -> str:
         st = self.state()
         projects: dict[str, Any] = st.get("_github", {})
         want = gitops.slug(target, 40) if target else ""
@@ -311,8 +312,9 @@ class ShipMixin:
             if status == "live":
                 url = rn.service_url(svc["id"]) or svc.get("url", "")
                 rep.event("done", f"{name} is live on Render: {url}", url=url)
-                rep.finish(True, f"Deployed. {name} is live at {url}")
-                return
+                if finish:
+                    rep.finish(True, f"Deployed. {name} is live at {url}")
+                return url
             if status in ("build_failed", "update_failed", "canceled", "deactivated"):
                 raise ShipError(f"The Render deploy did not work ({status}). Open the service on Render to see the build log.")
             time.sleep(self.ship_poll)
