@@ -49,7 +49,7 @@ class AskResponse(CamelModel):
 
 class ChecklistItemWrite(CamelModel):
     product: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
-    item: int = Field(ge=1, le=200)
+    item: int = Field(ge=1, le=1000)
     value: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
 
 

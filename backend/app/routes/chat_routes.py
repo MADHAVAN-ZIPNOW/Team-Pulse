@@ -132,6 +132,15 @@ async def checklist_chat(request: Request, session: Session, note: str, history:
     """Claude shows what it understood for the product launch checklist (one column per product); it is written only after the person confirms."""
     auto = getattr(request.app.state, "auto", None)
     agent = getattr(request.app.state, "meetings", None)
+    from ..services import launch_sheet
+    if launch_sheet.configured():  # the Google sheet is written through its script: exact cells only, checked after writing
+        if agent is None:
+            return AskResponse(answer="The checklist helper is not ready yet. Try again in a minute.")
+        try:
+            text, proposal = await launch_sheet.handle(agent, note, history)
+            return AskResponse(answer=text, proposal=proposal)
+        except Exception as exc:  # noqa: BLE001
+            return AskResponse(answer="I could not update the launch checklist: " + (getattr(exc, "message", None) or str(exc))[:300])
     url = (auto.excel(_owner_key(session)) or os.getenv("DISCUSSION_TRACKER_URL", "").strip()) if auto is not None else ""
     if auto is None or agent is None or not url:
         return AskResponse(answer="The Excel is not connected yet. Send: connect tracker <your SharePoint link>")
@@ -153,6 +162,12 @@ async def checklist_chat(request: Request, session: Session, note: str, history:
 async def checklist_apply(body: ChecklistApply, request: Request, session: Annotated[Session, Depends(get_current_session)]) -> AskResponse:
     """The person pressed 'Write it': write exactly what was shown to them."""
     auto = getattr(request.app.state, "auto", None)
+    from ..services import launch_sheet
+    if launch_sheet.configured():
+        try:
+            return AskResponse(answer=await launch_sheet.commit(body.add, [u.model_dump() for u in body.updates]))
+        except Exception as exc:  # noqa: BLE001
+            return AskResponse(answer="I could not write to the launch checklist: " + (getattr(exc, "message", None) or str(exc))[:300])
     url = (auto.excel(_owner_key(session)) or os.getenv("DISCUSSION_TRACKER_URL", "").strip()) if auto is not None else ""
     if auto is None or not url:
         raise HTTPException(status_code=400, detail="The Excel is not connected yet.")
@@ -279,7 +294,8 @@ async def ask(
 ) -> AskResponse:
     if not body.uploads and body.source != "azure":
         from ..services.launch_checklist import continues_checklist, looks_like_checklist
-        if looks_like_checklist(body.question) or continues_checklist(body.history, body.question):  # a checklist value, or a change to what was just proposed or written
+        from ..services import launch_sheet
+        if looks_like_checklist(body.question) or continues_checklist(body.history, body.question) or await launch_sheet.looks_like(body.question):  # a checklist value, or a change to what was just proposed or written
             return _resp(await checklist_chat(request, session, body.question.strip(), body.history))
     if body.source in ("checklist", "tracker") and not body.uploads:  # understood as a statement to record, not a question
         fn = checklist_chat if body.source == "checklist" else write_tracker
