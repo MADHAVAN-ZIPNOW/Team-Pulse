@@ -1,4 +1,5 @@
-"""The launch checklist written through a Google Apps Script web app (see Deliverables/LaunchChecklist.gs).
+"""The launch checklist written cell by cell, exactly: through the Excel workbook on SharePoint (Microsoft Graph, the person's own sign-in)
+or through a Google Apps Script web app (see Deliverables/LaunchChecklist.gs).
 
 Column A of the tab is the KEY (one row per item); every other column is one product. TeamPulse reads the tab as it really is,
 asks Claude which exact rows a note gives values for, then sends only exact cells ({row, col, expectKey, value}). The script
@@ -102,20 +103,81 @@ class Script:
         _cache.update(t=time.time(), keys=[k for _r, k, _s in sheet.items], products=list(sheet.products))
         return sheet
 
+    async def write(self, cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return (await self.call("write", cells=cells)).get("written", [])
+
+
+def _same(a: Any, b: Any) -> bool:
+    return " ".join(str(a or "").split()).lower() == " ".join(str(b or "").split()).lower()
+
+
+class Excel:
+    """The tab in the SharePoint/OneDrive workbook, read and written with the person's own Microsoft sign-in."""
+
+    RANGE = "A1:AN300"
+
+    def __init__(self, graph: Any, url: str, tab: str | None = None) -> None:
+        from .launch_checklist import Checklist
+        self.book = Checklist(graph._http, graph.excel_token, url)
+        self.tab = tab or os.getenv("LAUNCH_SHEET_TAB", "Launch Checklist").strip() or "Launch Checklist"
+        self._open = False
+
+    async def _sheet(self) -> str:
+        if not self._open:
+            await self.book.open_book()
+            self._open = True
+        return self.book._sheet(self.tab)
+
+    async def _cells(self, addr: str) -> list[list[str]]:
+        sheet = await self._sheet()
+        try:
+            got = await self.book._call("GET", f"{sheet}/range(address='{addr}')?$select=text", "read the checklist")
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "status_code", 0) == 404:
+                raise SheetError(f'There is no tab named "{self.tab}" in the Excel file. Create it (column A = the keys), or tell me the tab name.') from None
+            raise
+        return [[str(c) for c in r] for r in got.get("text") or []]
+
+    async def read(self) -> Sheet:
+        sheet = Sheet(await self._cells(self.RANGE))
+        _cache.update(t=time.time(), keys=[k for _r, k, _s in sheet.items], products=list(sheet.products))
+        return sheet
+
+    async def write(self, cells: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        sheet = await self._sheet()
+        for c in cells:  # check every target row first: nothing is written if one is not the key we meant
+            if c["col"] < 2:
+                raise SheetError("Column A (the keys) is never written.")
+            if c.get("expectKey") is not None:
+                key = (await self._cells(f"A{c['row']}"))[0][0]
+                if not _same(key, c["expectKey"]):
+                    raise SheetError(f'Row {c["row"]} holds "{key}", not "{c["expectKey"]}". Nothing was written.')
+        out = []
+        for c in cells:
+            addr = f"{col_letter(c['col'])}{c['row']}"
+            await self.book._call("PATCH", f"{sheet}/range(address='{addr}')", "write the cell", {"numberFormat": [["@"]], "values": [[str(c["value"])]]})
+            await self.book._batch([("PATCH", f"{sheet}/range(address='{addr}')/format", {"horizontalAlignment": "Center", "verticalAlignment": "Center", "wrapText": True}),
+                                    ("POST", f"{sheet}/range(address='{c['row']}:{c['row']}')/format/autofitRows", {})])  # looks only
+            out.append({"row": c["row"], "col": c["col"], "value": (await self._cells(addr))[0][0]})
+        return out
+
 
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 and w not in _STOP}
 
 
-async def looks_like(text: str) -> bool:
+async def looks_like(text: str, transport: Any = None) -> bool:
     """A statement (not a question) that gives a value for one of the sheet's keys or names one of its products."""
     from .launch_checklist import _ASKING, _STATES
     t = text.strip()
-    if not configured() or not t or t.endswith("?") or _ASKING.match(t) or not _STATES.search(t):
+    if transport is None or not t or t.endswith("?") or _ASKING.match(t) or not _STATES.search(t):
+        return False
+    transport = transport() if callable(transport) else transport   # built only for statements, never for plain questions
+    if transport is None:
         return False
     if time.time() - _cache["t"] > 300:
         try:
-            await Script().read()
+            await transport.read()
         except Exception:  # noqa: BLE001
             return False
     low = t.lower()
@@ -155,9 +217,9 @@ async def _plan(agent: Any, sheet: Sheet, note: str, talk: str) -> tuple[list[st
     return add, ups, str(plan.get("ask") or "").strip()[:300]
 
 
-async def handle(agent: Any, note: str, history: list[Any] | None = None) -> tuple[str, dict[str, Any] | None]:
-    script = Script()
-    sheet = await script.read()
+async def handle(agent: Any, note: str, history: list[Any] | None = None, transport: Any = None) -> tuple[str, dict[str, Any] | None]:
+    transport = transport or Script()
+    sheet = await transport.read()
     turns = [f"{'Person' if getattr(t, 'role', '') == 'user' else 'Claude'}: {str(getattr(t, 'text', ''))[:700]}".replace(chr(10), " ") for t in (history or [])[-4:]]
     talk = ("The conversation so far:" + chr(10) + chr(10).join(turns) + chr(10) + chr(10)) if turns else ""
     add, ups, ask = await _plan(agent, sheet, note, talk)
@@ -165,15 +227,15 @@ async def handle(agent: Any, note: str, history: list[Any] | None = None) -> tup
         keys = ", ".join(k for _r, k, _s in sheet.items[:12])
         return (ask or "I could not match that to a row in the sheet, so nothing was written. Say it with the product name and the item, for example: "
                 "Talkwise product name is Talkwise. Rows I can see start with: " + keys + "."), None
-    done = await commit(add, ups, sheet)
+    done = await commit(add, ups, sheet, transport)
     lines = [f"- Added product column **{a}**" for a in add] + [f"- **{u['product']}** / {u['row']} -> {u['value']}" for u in ups]
     return ("I wrote this:" + chr(10) + chr(10) + chr(10).join(lines) + chr(10) + chr(10) + done + chr(10) + chr(10) +
             "If any of it is wrong, tell me (for example: change that to ...) and I will rewrite exactly that cell."), None
 
 
-async def commit(add: list[str], updates: list[dict[str, Any]], sheet: Sheet | None = None) -> str:
+async def commit(add: list[str], updates: list[dict[str, Any]], sheet: Sheet | None = None, transport: Any = None) -> str:
     """Write exact cells, then read the sheet again and report what it really holds."""
-    script = Script()
+    script = transport or Script()
     sheet = sheet or await script.read()
     cols = dict(sheet.products)
     cells: dict[tuple[int, int], dict[str, Any]] = {}
@@ -198,8 +260,8 @@ async def commit(add: list[str], updates: list[dict[str, Any]], sheet: Sheet | N
         cells[(row, col)] = {"row": row, "col": col, "expectKey": key, "value": value}
     if not cells:
         return "Nothing needed changing."
-    res = await script.call("write", cells=list(cells.values()))
-    got = {(w["row"], w["col"]): str(w.get("value", "")).strip() for w in res.get("written", [])}
+    written = await script.write(list(cells.values()))
+    got = {(w["row"], w["col"]): str(w.get("value", "")).strip() for w in written}
     bad = [f"{col_letter(c['col'])}{c['row']} should be '{c['value']}' but the sheet shows '{got.get((c['row'], c['col']), '')}'" for c in cells.values() if got.get((c["row"], c["col"]), "").strip() != str(c["value"]).strip()]
     fresh = await script.read()
     prog = [f"- {p}: {d} of {t} items filled" for p, (d, t) in fresh.progress().items()]

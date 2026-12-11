@@ -42,6 +42,9 @@ class FakeScript:
         sheet = ls.Sheet((await self.call("read"))["values"])
         return sheet
 
+    async def write(self, cells):
+        return (await self.call("write", cells=cells))["written"]
+
 
 @pytest.fixture(autouse=True)
 def fake(monkeypatch):
@@ -112,3 +115,77 @@ async def test_a_row_number_that_is_not_a_key_is_dropped():
     agent = Agent(json.dumps({"add_products": [], "updates": [{"product": "DoseCircle", "item": 2, "value": "x"}], "ask": ""}))
     text, _ = await ls.handle(agent, "DoseCircle foundation is x")
     assert "nothing was written" in text and FakeScript.sent == []
+
+
+# ---- the same exact-cell rules against the SharePoint Excel (Microsoft Graph) ----
+import re as _re
+
+
+class _NotFound(Exception):
+    status_code = 404
+
+
+class FakeBook:
+    def __init__(self, grid):
+        self.grid, self.calls = grid, []
+
+    async def open_book(self):
+        pass
+
+    def _sheet(self, name):
+        return f"/sheet/{name}"
+
+    async def _batch(self, reqs):
+        self.calls += [("look", u) for _m, u, _b in reqs]
+
+    async def _call(self, method, path, what, body=None):
+        m = _re.search(r"range\(address='([A-Z]+)(\d*)(?::([A-Z]+)(\d+))?'\)", path)
+        if method == "GET" and m:
+            if m.group(3):   # the whole block
+                return {"text": [r[:] + [""] * (40 - len(r)) for r in self.grid]}
+            c = ord(m.group(1)) - 64
+            return {"text": [[(self.grid[int(m.group(2)) - 1] + [""] * 40)[c - 1]]]}
+        if method == "PATCH" and m and body and "values" in body:
+            r, c = int(m.group(2)), ord(m.group(1)) - 64
+            row = self.grid[r - 1]
+            row += [""] * (c - len(row))
+            row[c - 1] = body["values"][0][0]
+            self.calls.append(("write", m.group(1) + m.group(2)))
+        return {}
+
+
+def _excel(grid):
+    x = ls.Excel.__new__(ls.Excel)
+    x.book, x.tab, x._open = FakeBook(grid), "Launch Checklist", True
+    return x
+
+
+BLANK_TOP = [[""] * 3] + [r[:] for r in GRID[1:]]   # the person's rule: the top row stays empty
+
+
+async def test_excel_reads_the_tab_with_an_empty_top_row_and_writes_the_exact_cell():
+    x = _excel([r[:] for r in BLANK_TOP])
+    sheet = await x.read()
+    assert sheet.products == {"Talkwise": 2, "DoseCircle": 3}
+    msg = await ls.commit([], [{"product": "Talkwise", "item": 6, "value": "Done"}], sheet, x)
+    assert x.book.grid[5][1] == "Done" and x.book.grid[3][1] == "Talk smart" and x.book.grid[0] == [""] * 3
+    assert [c for c in x.book.calls if c[0] == "write"] == [("write", "B6")] and "Written and checked" in msg
+
+
+async def test_excel_refuses_a_row_whose_key_changed():
+    x = _excel([r[:] for r in BLANK_TOP])
+    stale = await x.read()
+    x.book.grid[5][0] = "Another key"
+    with pytest.raises(ls.SheetError):
+        await ls.commit([], [{"product": "Talkwise", "item": 6, "value": "Done"}], stale, x)
+    assert x.book.grid[5][1] == ""
+
+
+async def test_excel_with_a_missing_tab_says_so():
+    x = _excel([])
+
+    async def boom(*a, **k):
+        raise _NotFound()
+    x.book._call = boom
+    with pytest.raises(ls.SheetError, match="no tab named"):
+        await x.read()

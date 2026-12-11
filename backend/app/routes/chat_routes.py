@@ -128,16 +128,31 @@ def _resp(x: Any) -> AskResponse:
     return x if isinstance(x, AskResponse) else AskResponse(answer=str(x))
 
 
+def _sheet_transport(request: Request, session: Session):
+    """How the checklist tab is reached: the Google script when it is set up, else the person's connected Excel; None when neither."""
+    from ..services import launch_sheet
+    if launch_sheet.configured():
+        return launch_sheet.Script()
+    auto = getattr(request.app.state, "auto", None)
+    try:
+        url = (auto.excel(_owner_key(session)) or os.getenv("DISCUSSION_TRACKER_URL", "").strip()) if auto is not None else ""
+        return launch_sheet.Excel(auto._graph(session), url) if auto is not None and url else None
+    except Exception:  # noqa: BLE001  (no Excel connected for this person)
+        return None
+
+
 async def checklist_chat(request: Request, session: Session, note: str, history: list | None = None) -> AskResponse:
     """Claude shows what it understood for the product launch checklist (one column per product); it is written only after the person confirms."""
     auto = getattr(request.app.state, "auto", None)
     agent = getattr(request.app.state, "meetings", None)
     from ..services import launch_sheet
-    if launch_sheet.configured():  # the Google sheet is written through its script: exact cells only, checked after writing
+    command = re.match(r"(?i)^(?:please\s+)?(?:create|set\s*up|setup|make|write|build|add|fix|repair|refresh|format)\s+(?:the\s+|a\s+|my\s+)?(?:product\s+)?(?:launch\s+)?checklist\W*$", note.strip())
+    transport = None if command else _sheet_transport(request, session)
+    if transport is not None:  # exact cells only: the real keys and products are read from the tab, every write is checked and read back
         if agent is None:
             return AskResponse(answer="The checklist helper is not ready yet. Try again in a minute.")
         try:
-            text, proposal = await launch_sheet.handle(agent, note, history)
+            text, proposal = await launch_sheet.handle(agent, note, history, transport)
             return AskResponse(answer=text, proposal=proposal)
         except Exception as exc:  # noqa: BLE001
             return AskResponse(answer="I could not update the launch checklist: " + (getattr(exc, "message", None) or str(exc))[:300])
@@ -162,12 +177,8 @@ async def checklist_chat(request: Request, session: Session, note: str, history:
 async def checklist_apply(body: ChecklistApply, request: Request, session: Annotated[Session, Depends(get_current_session)]) -> AskResponse:
     """The person pressed 'Write it': write exactly what was shown to them."""
     auto = getattr(request.app.state, "auto", None)
-    from ..services import launch_sheet
-    if launch_sheet.configured():
-        try:
-            return AskResponse(answer=await launch_sheet.commit(body.add, [u.model_dump() for u in body.updates]))
-        except Exception as exc:  # noqa: BLE001
-            return AskResponse(answer="I could not write to the launch checklist: " + (getattr(exc, "message", None) or str(exc))[:300])
+    if _sheet_transport(request, session) is not None:  # this preview came from an older version, whose row numbers are not the sheet's: never write from it
+        return AskResponse(answer="That preview is out of date. Just tell me the value again (for example: Talkwise product name is Talkwise) and I will write the exact cell.")
     url = (auto.excel(_owner_key(session)) or os.getenv("DISCUSSION_TRACKER_URL", "").strip()) if auto is not None else ""
     if auto is None or not url:
         raise HTTPException(status_code=400, detail="The Excel is not connected yet.")
@@ -295,7 +306,7 @@ async def ask(
     if not body.uploads and body.source != "azure":
         from ..services.launch_checklist import continues_checklist, looks_like_checklist
         from ..services import launch_sheet
-        if looks_like_checklist(body.question) or continues_checklist(body.history, body.question) or await launch_sheet.looks_like(body.question):  # a checklist value, or a change to what was just proposed or written
+        if looks_like_checklist(body.question) or continues_checklist(body.history, body.question) or await launch_sheet.looks_like(body.question, lambda: _sheet_transport(request, session)):  # a checklist value, or a change to what was just proposed or written
             return _resp(await checklist_chat(request, session, body.question.strip(), body.history))
     if body.source in ("checklist", "tracker") and not body.uploads:  # understood as a statement to record, not a question
         fn = checklist_chat if body.source == "checklist" else write_tracker
