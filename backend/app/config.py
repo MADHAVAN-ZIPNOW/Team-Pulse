@@ -64,6 +64,7 @@ class Settings:
     claude_switch_percent: int = 90  # CLAUDE_SWITCH_PERCENT: move to the next account when the 5-hour or weekly limit reaches this
     default_claude_account: str = ""  # DEFAULT_CLAUDE_ACCOUNT: which pool account is active after a restart
     radar_dir: str = ""
+    pool_apps: tuple[tuple[str, str, str], ...] = ()  # apps that borrow the shared Claude accounts: (id, display name, secret key)
     worker_token: str = ""  # shared secret of the PC worker that does the Automation jobs ("" = Automation worker off)
     usage_sheet_url: str = ""  # USAGE_SHEET_URL: the Google Apps Script web app of the team's "Claude Usage" sheet ("" = no daily write)
     usage_sheet_secret: str = ""  # USAGE_SHEET_SECRET: the secret that script checks
@@ -147,6 +148,20 @@ def _parse_shared_tokens(raw: str) -> tuple[tuple[str, str], ...]:
         elif entry.strip():
             logger.warning("Ignoring a malformed SHARED_CLAUDE_TOKENS entry")
     return tuple(pairs)
+
+
+def _parse_pool_apps(raw: str) -> tuple[tuple[str, str, str], ...]:
+    """POOL_APPS="kids=Happy Pages=<secret>;talkwise=TalkWise=<secret>" -> (("kids", "Happy Pages", "<secret>"), ...). Bad entries are skipped."""
+    apps: list[tuple[str, str, str]] = []
+    for entry in re.split(r"[;\n]+", raw):
+        app_id, _, rest = entry.strip().partition("=")
+        name, _, key = rest.partition("=")
+        app_id, name, key = app_id.strip().lower(), name.strip(), key.strip()
+        if re.match(r"^[a-z][a-z0-9_-]{1,30}$", app_id) and 1 <= len(name) <= 40 and len(key) >= 24:
+            apps.append((app_id, name, key))
+        elif entry.strip():
+            logger.warning("Ignoring a malformed POOL_APPS entry")
+    return tuple(apps)
 
 
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{1,60}$")
@@ -238,6 +253,7 @@ def get_settings() -> Settings:
         git_token=(os.getenv("GIT_TOKEN") or os.getenv("GITTOKEN") or "").strip(),
         gitshield_enabled=_bool("GITSHIELD_ENABLED", True),
         gitshield_sync_minutes=min(1440, max(5, int(os.getenv("GITSHIELD_SYNC_MINUTES", "15") or 15))),
+        pool_apps=_parse_pool_apps(os.getenv("POOL_APPS", "")),
         worker_token=os.getenv("WORKER_TOKEN", "").strip(),
         usage_sheet_url=os.getenv("USAGE_SHEET_URL", "").strip(),
         usage_sheet_secret=os.getenv("USAGE_SHEET_SECRET", "").strip(),

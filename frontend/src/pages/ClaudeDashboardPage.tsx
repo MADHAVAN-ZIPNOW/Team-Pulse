@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Area, AreaChart, Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowDownRight, ArrowUpRight, CheckCircle2, Flame, Mail, RefreshCw, UserCheck } from "lucide-react";
-import { api, type ClaudeDashboard, type ClaudeFeatureStat, type ClaudeLiveAccount, type ClaudeTotals, type ClaudeUsage, type ClaudeWindow } from "../lib/api";
+import { api, type ClaudeDashboard, type ClaudeFeatureStat, type ClaudeLiveAccount, type ClaudeTotals, type ClaudeUsage, type ClaudeWindow, type PoolApps } from "../lib/api";
 
 // Claude Monitor (admins only). Fixed to the viewport: nothing on this page scrolls the window.
 // Live data: every Claude call the app makes (chat, Radar, Trends, Meetings) is recorded by the server, and each plan's
@@ -155,6 +155,7 @@ function Skeleton() {
 
 export function ClaudeDashboardPage() {
   const [range, setRange] = useState<RangeId>("24h");
+  const [tab, setTab] = useState<"accounts" | "apps">("accounts");
   const [sel, setSel] = useState<string>("all");
   const [data, setData] = useState<ClaudeDashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -199,6 +200,12 @@ export function ClaudeDashboardPage() {
     <div className="flex h-full min-h-0 flex-col bg-[#faf9f8] text-[#201f1e]">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-[#e1dfdd] bg-white px-4">
         <h1 className="text-base font-semibold">Claude Operations Dashboard</h1>
+        <div role="tablist" aria-label="View" className="flex overflow-hidden rounded border border-[#c8c6c4]">
+          {([["accounts", "Accounts"], ["apps", "Apps"]] as const).map(([id, label]) => (
+            <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+              className={`px-3 py-1 text-xs ${tab === id ? "bg-[#0078d4] font-semibold text-white" : "bg-white text-[#201f1e] hover:bg-[#f3f2f1]"}`}>{label}</button>
+          ))}
+        </div>
         <span className="hidden items-center gap-1.5 text-[11px] text-[#605e5c] md:inline-flex" aria-live="off">
           <span className="relative flex h-2.5 w-2.5" aria-hidden>
             <span className={`absolute inline-flex h-full w-full rounded-full ${error ? "bg-[#d13438]" : "animate-ping bg-[#107c10]"} opacity-60`} />
@@ -221,7 +228,7 @@ export function ClaudeDashboardPage() {
         </div>
       </div>
 
-      {error && !data ? (
+      {tab === "apps" ? <AppsTab range={range} tick={tick} /> : error && !data ? (
         <div role="alert" className="m-4 rounded border border-[#f1bbbc] bg-[#fde7e9] p-3 text-sm text-[#a4262c]">{error}</div>
       ) : !data || !tot || !prev ? <Skeleton /> : (
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_280px] gap-3 p-3">
@@ -319,6 +326,64 @@ const modelName = (id: string, models: { id: string; label: string }[]) => {
   const m = /(opus|sonnet|haiku)/i.exec(id);
   return m ? m[1][0].toUpperCase() + m[1].slice(1).toLowerCase() : id || "Default";
 };
+
+function ago(ts: number | null) {
+  if (!ts) return "never";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
+}
+
+/** Each app's share of all Claude use through the shared accounts (Team Pulse itself, Happy Pages, TalkWise, ...). No scrolling: apps sit side by side. */
+function AppsTab({ range, tick }: { range: RangeId; tick: number }) {
+  const [d, setD] = useState<PoolApps | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let off = false;
+    const load = () => api.poolApps(range).then((x) => { if (!off) { setD(x); setErr(null); } }).catch((e) => { if (!off) setErr(e instanceof Error ? e.message : "Could not load"); });
+    load();
+    const t = setInterval(load, 5_000);
+    return () => { off = true; clearInterval(t); };
+  }, [range, tick]);
+  if (err && !d) return <div role="alert" className="m-4 rounded border border-[#f1bbbc] bg-[#fde7e9] p-3 text-sm text-[#a4262c]">{err}</div>;
+  if (!d) return <Skeleton />;
+  const colors = ["#0078d4", "#107c10", "#d83b01", "#8764b8", "#038387"];
+  const idle = d.totalCalls === 0;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
+      <Card title="Who is using Claude" right={<span className="text-[11px] text-[#605e5c]">{d.active ? `Account in use now: ${d.active}` : "No shared account set"} · {compact(d.totalTokens)} tokens · {d.totalCalls} calls</span>}>
+        {idle ? <Empty text="No Claude calls yet in this period. An app shows up here as soon as it asks for an account or reports a call." /> : (
+          <div className="flex h-7 overflow-hidden rounded bg-[#edebe9]" role="img" aria-label="Share of all tokens by app">
+            {d.apps.filter((a) => a.tokenShare > 0).map((a, i) => (
+              <div key={a.id} className="flex h-full items-center justify-center text-[11px] font-semibold text-white" style={{ width: `${a.tokenShare}%`, background: colors[i % colors.length] }} title={`${a.name}: ${a.tokenShare}%`}>
+                {a.tokenShare >= 8 ? `${a.name} ${a.tokenShare.toFixed(0)}%` : ""}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+      <div className="grid min-h-0 flex-1 gap-3" style={{ gridTemplateColumns: `repeat(${Math.min(d.apps.length, 4)}, minmax(0, 1fr))` }}>
+        {d.apps.map((a, i) => (
+          <Card key={a.id} title={a.name} right={<span className="text-[11px] text-[#605e5c]">asked {ago(a.lastAsked)} · last call {ago(a.lastCall)}</span>}>
+            <div className="flex items-end gap-2">
+              <span className="text-[34px] font-semibold leading-none" style={{ color: colors[i % colors.length] }}>{a.tokenShare.toFixed(0)}%</span>
+              <span className="pb-1 text-[11px] text-[#605e5c]">of all tokens · {a.callShare.toFixed(0)}% of calls</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded bg-[#edebe9]" role="img" aria-label={`${a.tokenShare.toFixed(0)} percent of all tokens`}>
+              <div className="h-full rounded" style={{ width: `${Math.max(a.tokenShare ? 2 : 0, a.tokenShare)}%`, background: colors[i % colors.length] }} />
+            </div>
+            <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-[12px]">
+              <dt className="text-[#605e5c]">Calls</dt><dd className="text-right font-medium">{a.calls}</dd>
+              <dt className="text-[#605e5c]">Tokens</dt><dd className="text-right font-medium">{compact(a.tokens)}</dd>
+              <dt className="text-[#605e5c]">Failed</dt><dd className="text-right font-medium">{a.failed}</dd>
+              <dt className="text-[#605e5c]">Hit a limit</dt><dd className="text-right font-medium">{a.rateLimited}</dd>
+            </dl>
+            {a.accounts.length > 0 && <p className="mt-2 truncate text-[11px] text-[#605e5c]">Used: {a.accounts.map((x) => `${x.name} (${x.calls})`).join(", ")}</p>}
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function FeatureRow({ data }: { data: ClaudeDashboard }) {
   const top = [...data.features].sort((a, b) => b.tokens - a.tokens)[0];

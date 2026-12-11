@@ -44,6 +44,13 @@ export interface ClaudeLiveAccount extends ClaudeTotals {
   name: string; pool: boolean; active: boolean; inputTokens: number; outputTokens: number; rateLimited15m: number; lastUsed: number | null
   status: "Healthy" | "Warning" | "Critical"; health: number; limits?: { fiveHour: ClaudeWindow | null; sevenDay: ClaudeWindow | null } | null
 }
+export interface PoolApp {
+  id: string; name: string; calls: number; tokens: number; inputTokens: number; outputTokens: number; cost: number
+  failed: number; rateLimited: number; tokenShare: number; callShare: number; lastCall: number | null; lastAsked: number | null
+  accounts: { name: string; calls: number }[]
+}
+export interface PoolApps { range: string; totalTokens: number; totalCalls: number; active: string | null; apps: PoolApp[]; since: number }
+
 export interface ClaudeFeatureStat {
   name: string; calls: number; tokens: number; inputTokens: number; outputTokens: number; cost: number; share: number
   tokensPerCall: number; costPerCall: number; failRate: number; avgLatency: number; model: string
@@ -252,6 +259,7 @@ export const api = {
   teamRemove: (name: string) => request<Record<string, unknown>>(`/api/team-review/projects/${encodeURIComponent(name)}`, { method: "DELETE" }),
   teamLive: (live: boolean) => request<Record<string, unknown>>("/api/team-review/live", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ live }) }),
   claudeStatus: () => request<ClaudeStatus>("/api/claude/status"),
+  poolApps: (range: string) => request<PoolApps>(`/api/pool/apps?range=${range}`),
   claudeDashboard: (range: string, account: string) => request<ClaudeDashboard>(`/api/claude/dashboard?range=${range}&account=${encodeURIComponent(account)}`),
   setFeatureModel: (feature: string, model: string | null) =>
     request<void>("/api/claude/feature-model", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ feature, model }) }),

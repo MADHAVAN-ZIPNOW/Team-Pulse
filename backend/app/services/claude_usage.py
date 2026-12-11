@@ -23,6 +23,7 @@ class ClaudeUsage:
         self.events: deque = deque(maxlen=50_000)
         self.started = time.time()
         self.auto_switch = True  # move to the next account automatically when the active one is nearly full
+        self.app_seen: dict[str, dict] = {}  # app id -> {name, ts}: the last time each outside app asked for an account
         self.switch_log: list[dict] = []  # newest last: {ts, from, to, reason}
         self.models: dict[str, str] = {}  # feature -> model id chosen by an admin; missing = the feature's own default
         self.running = running
@@ -107,11 +108,47 @@ class ClaudeUsage:
         err = ev.get("error") or ""
         low = err.lower()
         self.events.append({
-            "ts": time.time(), "label": label or ("Own token" if token else "Server login"), "feature": ev.get("feature", "App"), "model": ev.get("model") or "",
+            "ts": time.time(), "label": label or ("Own token" if token else "Server login"), "feature": ev.get("feature", "App"), "app": ev.get("app") or "", "model": ev.get("model") or "",
             "ok": bool(ev.get("ok")), "input": int(ev.get("input", 0)), "output": int(ev.get("output", 0)),
             "cost": float(ev.get("cost", 0.0)), "latency": float(ev.get("latency", 0.0)),
             "r429": (not ev.get("ok")) and ("429" in err or "rate limit" in low or "usage limit" in low or "limit reached" in low),
         })
+
+    def seen_app(self, app_id: str, name: str) -> None:
+        self.app_seen[app_id] = {"name": name, "ts": time.time()}
+
+    def apps_summary(self, range_id: str, apps: list[tuple[str, str]]) -> dict:
+        """Share of all Claude use (through the shared accounts) per app. Team Pulse's own features count together as "Team Pulse".
+        Shares are of tokens (what Claude actually processed); calls are shown too because a failed call has no tokens."""
+        span = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}.get(range_id, 86400)
+        start = time.time() - span
+        cur = [e for e in self.events if e["ts"] >= start]
+        by_app: dict[str, list[dict]] = {"teampulse": []}
+        for e in cur:
+            by_app.setdefault(e.get("app") or "teampulse", []).append(e)
+        names = {"teampulse": "Team Pulse", **dict(apps)}
+        total_tok = sum(e["input"] + e["output"] for e in cur)
+        total_calls = len(cur)
+        rows = []
+        for app_id in dict.fromkeys(["teampulse", *[a for a, _ in apps], *by_app]):
+            ev = by_app.get(app_id, [])
+            tok = sum(e["input"] + e["output"] for e in ev)
+            failed = sum(1 for e in ev if not e["ok"])
+            accounts: dict[str, int] = {}
+            for e in ev:
+                accounts[e["label"]] = accounts.get(e["label"], 0) + 1
+            seen = self.app_seen.get(app_id) or {}
+            rows.append({
+                "id": app_id, "name": names.get(app_id) or self.app_seen.get(app_id, {}).get("name") or app_id,
+                "calls": len(ev), "tokens": tok, "inputTokens": sum(e["input"] for e in ev), "outputTokens": sum(e["output"] for e in ev),
+                "cost": round(sum(e["cost"] for e in ev), 4), "failed": failed, "rateLimited": sum(1 for e in ev if e["r429"]),
+                "tokenShare": round(100 * tok / total_tok, 1) if total_tok else 0.0,
+                "callShare": round(100 * len(ev) / total_calls, 1) if total_calls else 0.0,
+                "lastCall": max((e["ts"] for e in ev), default=None), "lastAsked": seen.get("ts"),
+                "accounts": [{"name": k, "calls": v} for k, v in sorted(accounts.items(), key=lambda kv: -kv[1])],
+            })
+        rows.sort(key=lambda r: (-r["tokens"], -r["calls"], r["name"]))
+        return {"range": range_id, "totalTokens": total_tok, "totalCalls": total_calls, "active": self.active, "apps": rows, "since": self.started}
 
     def summary(self, range_id: str, account: str | None) -> dict:
         """Everything the dashboard shows for one time range, from the recorded calls."""
