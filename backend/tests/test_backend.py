@@ -169,7 +169,7 @@ def test_ask_request_accepts_valid_and_strips():
 @pytest.mark.parametrize(
     "over",
     [
-        {"question": "x" * 2001},
+        {"question": "x" * 30001},
         {"question": "   "},
         {"pullRequestId": 0},
         {"organization": "a/b"},
