@@ -189,14 +189,15 @@ async def looks_like(text: str, transport: Any = None) -> bool:
 
 EXTRA = """- The numbers are the sheet's own row numbers; use ONLY them. Column A of the sheet is the key.
 - The key row named like "Product name" holds each product's name. If the person RENAMES a product (for example "change the product name to X"), give ONE update for that row with "product" = the OLD name and "value" = the NEW name.
+- When the person pasted a longer text under a heading that matches a key (a description, a policy, a list), copy that text COMPLETE as the value (up to 3500 characters, line breaks allowed); do not summarise it. Short facts stay short.
 - Never invent a key. If nothing listed matches what the person gave a value for, return no updates and put a short question in "ask".
 """
 
 
-async def _plan(agent: Any, sheet: Sheet, note: str, talk: str) -> tuple[list[str], list[dict[str, Any]], str]:
+async def _plan(agent: Any, sheet: Sheet, note: str, talk: str, extra_products: list[str] | None = None) -> tuple[list[str], list[dict[str, Any]], str]:
     items = chr(10).join(f"{r}: {s or '-'} / {k}" for r, k, s in sheet.items)
     answer = await agent.claude.run_custom(
-        PROMPT.format(items=items, products=", ".join(sheet.products) or "(none yet)", note=note[:3000], talk=talk) + EXTRA, agent._options(SYSTEM), timeout=120)
+        PROMPT.format(items=items, products=", ".join(list(sheet.products) + [x for x in (extra_products or []) if x not in sheet.products]) or "(none yet)", note=note[:9000], talk=talk) + EXTRA, agent._options(SYSTEM), timeout=120)
     plan = parse(answer)
     known = {p.lower(): p for p in sheet.products}
     add: list[str] = []
@@ -208,7 +209,7 @@ async def _plan(agent: Any, sheet: Sheet, note: str, talk: str) -> tuple[list[st
     ups = []
     for u in plan.get("updates") or []:
         try:
-            row, prod, val = int(u.get("item")), names.get(str(u.get("product", "")).strip().lower()), str(u.get("value", "") or "").strip()[:400]
+            row, prod, val = int(u.get("item")), names.get(str(u.get("product", "")).strip().lower()), str(u.get("value", "") or "").strip()[:4000]
         except (TypeError, ValueError, AttributeError):
             continue
         key = sheet.key_at(row)
@@ -217,18 +218,64 @@ async def _plan(agent: Any, sheet: Sheet, note: str, talk: str) -> tuple[list[st
     return add, ups, str(plan.get("ask") or "").strip()[:300]
 
 
+def _parts(note: str, size: int = 5500) -> list[str]:
+    """A long message cut at blank lines into parts a planner can read in one go."""
+    out: list[str] = []
+    cur = ""
+    for para in re.split(r"\n\s*\n", note.strip()):
+        if cur and len(cur) + len(para) + 2 > size:
+            out.append(cur)
+            cur = ""
+        cur += ("\n\n" if cur else "") + para
+        while len(cur) > size * 2:
+            out.append(cur[:size])
+            cur = cur[size:]
+    if cur:
+        out.append(cur)
+    return out
+
+
+async def _plan_all(agent: Any, sheet: Sheet, note: str, talk: str) -> tuple[list[str], list[dict[str, Any]], str]:
+    """One note, or a long pasted document in parts: every part keeps the section heading and the product of the parts before it."""
+    parts = _parts(note)
+    if len(parts) == 1:
+        return await _plan(agent, sheet, note, talk)
+    add, ups, asks = await _plan(agent, sheet, parts[0], talk)
+    products = [u["product"] for u in ups] + add
+    product = max(set(products), key=products.count) if products else ""
+    heading = ""
+    for h in re.findall(r"(?m)^\s*(\d+[.)]\s+[^\n]{3,80})$", parts[0]):
+        heading = h
+    for k, part in enumerate(parts[1:], start=2):
+        context = (f"This is part {k} of {len(parts)} of ONE long message about the product {product}. Use that product for every update. " if product else
+                   f"This is part {k} of {len(parts)} of ONE long message. ") + (f"The section this part continues from: {heading}. " if heading else "")
+        a2, u2, q2 = await _plan(agent, sheet, part, talk + context + chr(10) + chr(10), [product] if product else None)
+        for x in a2:
+            if x.lower() not in (y.lower() for y in add):
+                add.append(x)
+        ups += u2
+        asks = asks or q2
+        for h in re.findall(r"(?m)^\s*(\d+[.)]\s+[^\n]{3,80})$", part):
+            heading = h
+    merged: dict[tuple[str, int], dict[str, Any]] = {}
+    for u in ups:
+        merged[(u["product"].lower(), u["item"])] = u   # the later part wins when two parts give the same cell
+    return add, list(merged.values()), asks
+
+
 async def handle(agent: Any, note: str, history: list[Any] | None = None, transport: Any = None) -> tuple[str, dict[str, Any] | None]:
     transport = transport or Script()
     sheet = await transport.read()
     turns = [f"{'Person' if getattr(t, 'role', '') == 'user' else 'Claude'}: {str(getattr(t, 'text', ''))[:700]}".replace(chr(10), " ") for t in (history or [])[-4:]]
     talk = ("The conversation so far:" + chr(10) + chr(10).join(turns) + chr(10) + chr(10)) if turns else ""
-    add, ups, ask = await _plan(agent, sheet, note, talk)
+    add, ups, ask = await _plan_all(agent, sheet, note, talk)
     if not add and not ups:
         keys = ", ".join(k for _r, k, _s in sheet.items[:12])
         return (ask or "I could not match that to a row in the sheet, so nothing was written. Say it with the product name and the item, for example: "
                 "Talkwise product name is Talkwise. Rows I can see start with: " + keys + "."), None
     done = await commit(add, ups, sheet, transport)
-    lines = [f"- Added product column **{a}**" for a in add] + [f"- **{u['product']}** / {u['row']} -> {u['value']}" for u in ups]
+    short = lambda v: v if len(v) <= 90 else v[:87].replace(chr(10), " ") + "..."  # noqa: E731  (the full text is in the sheet)
+    lines = [f"- Added product column **{a}**" for a in add] + [f"- **{u['product']}** / {u['row']} -> {short(u['value'])}" for u in ups]
     return ("I wrote this:" + chr(10) + chr(10) + chr(10).join(lines) + chr(10) + chr(10) + done + chr(10) + chr(10) +
             "If any of it is wrong, tell me (for example: change that to ...) and I will rewrite exactly that cell."), None
 

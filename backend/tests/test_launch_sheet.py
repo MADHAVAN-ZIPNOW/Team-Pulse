@@ -189,3 +189,33 @@ async def test_excel_with_a_missing_tab_says_so():
     x.book._call = boom
     with pytest.raises(ls.SheetError, match="no tab named"):
         await x.read()
+
+
+# ---- a long pasted document is read in parts and every value is kept whole ----
+def test_parts_cut_a_long_text_at_blank_lines():
+    text = "\n\n".join(f"Paragraph {i} " + "x" * 800 for i in range(20))
+    parts = ls._parts(text, size=3000)
+    assert len(parts) > 3 and all(len(p) <= 3200 for p in parts) and "".join(parts).count("Paragraph") == 20
+
+
+class Claude2:
+    """Answers each part of a long message: part 1 names the product, later parts only give values."""
+    def __init__(self):
+        self.prompts = []
+
+    async def run_custom(self, prompt, options, timeout=0):
+        self.prompts.append(prompt)
+        if len(self.prompts) == 1:
+            return json.dumps({"add_products": [], "updates": [{"product": "DoseCircle", "item": 4, "value": "Meds on time"}], "ask": ""})
+        return json.dumps({"add_products": [], "updates": [{"product": "DoseCircle", "item": 6, "value": "L" * 3000}], "ask": ""})
+
+
+async def test_a_long_message_is_planned_in_parts_with_the_same_product_and_full_values():
+    agent = Agent("")
+    agent.claude = Claude2()
+    note = "1. Product foundation\nDoseCircle tagline is Meds on time\n\n" + "\n\n".join("2. Branding\n" + "y" * 900 for _ in range(8))
+    text, _ = await ls.handle(agent, note)
+    assert len(agent.claude.prompts) > 1
+    assert "part 2 of" in agent.claude.prompts[1] and "DoseCircle" in agent.claude.prompts[1]
+    assert FakeScript.grid[5][2] == "L" * 3000 and FakeScript.grid[3][2] == "Meds on time"
+    assert "I wrote this" in text and "L" * 100 not in text

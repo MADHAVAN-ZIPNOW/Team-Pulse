@@ -29,7 +29,7 @@ const PROJECT_SUGGESTIONS: Suggestion[] = [
   { icon: "📦", title: "Repositories", text: "Which repositories are in this project?" },
   { icon: "🖼️", title: "Screenshots", text: "Which work items have attachments or screenshots?" },
 ];
-const MAX_LEN = 2000;
+const MAX_LEN = 30000;
 
 interface Msg { role: "user" | "assistant"; text: string; note?: string; asked?: string; source?: string | null }
 

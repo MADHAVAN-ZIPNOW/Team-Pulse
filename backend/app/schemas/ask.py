@@ -7,7 +7,7 @@ from pydantic.alias_generators import to_camel
 
 from .common import CamelModel, NameStr, OrgStr
 
-QuestionStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+QuestionStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
 
 
 class HistoryTurn(CamelModel):
