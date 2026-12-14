@@ -149,7 +149,7 @@ async def checklist_chat(request: Request, session: Session, note: str, history:
     command = re.match(r"(?i)^(?:please\s+)?(?:create|set\s*up|setup|make|write|build|add|fix|repair|refresh|format)\s+(?:the\s+|a\s+|my\s+)?(?:product\s+)?(?:launch\s+)?checklist\W*$", note.strip())
     transport = None if command else _sheet_transport(request, session)
     if transport is not None:  # exact cells only: the real keys and products are read from the tab, every write is checked and read back
-        if agent is None:
+        if agent is None and not launch_sheet.asks_gaps(note):  # a "which rows are blank?" question is answered from the sheet and needs no Claude
             return AskResponse(answer="The checklist helper is not ready yet. Try again in a minute.")
         try:
             text, proposal = await launch_sheet.handle(agent, note, history, transport)

@@ -19,7 +19,7 @@ import httpx
 
 from .launch_checklist import SYSTEM, PROMPT, parse
 
-PRODUCT_KEY = re.compile(r"(?i)^\s*(?:product\s+name|name\s+of\s+(?:the\s+)?product|product)\b")
+PRODUCT_KEY = re.compile(r"(?i)^\s*(?:product\s+name\b|name\s+of\s+(?:the\s+)?product\b|product\s*:?\s*$)")  # NOT "Product tagline", "Product category" ... : those are ordinary items
 HEADING = re.compile(r"^\s*\d+[.)]\s+\S")
 MAX_COLS = 40
 _STOP = {"the", "a", "an", "of", "to", "and", "or", "is", "are", "if", "for", "in", "on", "we", "our", "it", "needed", "applicable"}
@@ -162,6 +162,41 @@ class Excel:
         return out
 
 
+_GAP_WORDS = re.compile(r"(?i)\b(blank|empty|left|remain(?:ing)?|missing|pending|unfilled|not\s+filled|yet\s+to|still\s+to)\b")
+_GAP_SUBJECT = re.compile(r"(?i)\b(rows?|columns?|items?|checklist|sheet)\b")
+
+
+def asks_gaps(text: str) -> bool:
+    """A question like "which rows are blank in all three columns?" (about the checklist, not a value to write)."""
+    t = text.strip()
+    return 0 < len(t) <= 400 and bool(_GAP_WORDS.search(t)) and bool(_GAP_SUBJECT.search(t)) and "->" not in t
+
+
+def _blank(v: str) -> bool:
+    return not v.strip() or v.strip().lower() == "not started"
+
+
+def gaps_report(sheet: Sheet, text: str) -> str:
+    """Which rows are still blank, read from the real sheet: blank in every product, and what is left for each product."""
+    low = text.lower()
+    named = [p for p in sheet.products if p.lower() in low]
+    prods = named or list(sheet.products)
+    if not prods:
+        return "I can't see any product columns in the sheet yet, so every row is still blank. Add a product first, for example: new product Dhisai."
+    rows = [(r, k) for r, k, _s in sheet.items if not PRODUCT_KEY.match(k) and not all(sheet.cell(r, sheet.products[p]).lower() == "n/a" for p in prods)]
+    gaps = {p: [(r, k) for r, k in rows if _blank(sheet.cell(r, sheet.products[p])) ] for p in prods}
+    every = [(r, k) for r, k in rows if all(_blank(sheet.cell(r, sheet.products[p])) for p in prods)]
+    show = lambda items, n=40: chr(10).join(f"- row {r}: {k}" for r, k in items[:n]) + (f"{chr(10)}- ... and {len(items) - n} more" if len(items) > n else "")  # noqa: E731
+    who = ", ".join(prods)
+    out = [f"Checked the sheet now ({len(rows)} items, columns: {who})."]
+    if len(prods) > 1:
+        out.append(f"**Blank in all {len(prods)} columns: {len(every)} row(s)**" + (chr(10) + show(every) if every else " (every item is filled in at least one column)"))
+    for p in prods:
+        left = [g for g in gaps[p] if g not in every] if len(prods) > 1 else gaps[p]
+        out.append(f"**{p}: {len(gaps[p])} blank of {len(rows)}**" + (f" ({len(left)} of them filled for another product)" if len(prods) > 1 else "") + (chr(10) + show(left, 25) if left and len(prods) > 1 else (chr(10) + show(left) if left else "")))
+    return (chr(10) + chr(10)).join(out)
+
+
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 and w not in _STOP}
 
@@ -170,11 +205,14 @@ async def looks_like(text: str, transport: Any = None) -> bool:
     """A statement (not a question) that gives a value for one of the sheet's keys or names one of its products."""
     from .launch_checklist import _ASKING, _STATES
     t = text.strip()
-    if transport is None or not t or t.endswith("?") or _ASKING.match(t) or not _STATES.search(t):
+    gap = asks_gaps(t)
+    if transport is None or not t or (not gap and (t.endswith("?") or _ASKING.match(t) or not _STATES.search(t))):
         return False
-    transport = transport() if callable(transport) else transport   # built only for statements, never for plain questions
+    transport = transport() if callable(transport) else transport   # built only for statements and gap questions, never for plain questions
     if transport is None:
         return False
+    if gap:
+        return True
     if time.time() - _cache["t"] > 300:
         try:
             await transport.read()
@@ -266,6 +304,8 @@ async def _plan_all(agent: Any, sheet: Sheet, note: str, talk: str) -> tuple[lis
 async def handle(agent: Any, note: str, history: list[Any] | None = None, transport: Any = None) -> tuple[str, dict[str, Any] | None]:
     transport = transport or Script()
     sheet = await transport.read()
+    if asks_gaps(note):
+        return gaps_report(sheet, note), None
     turns = [f"{'Person' if getattr(t, 'role', '') == 'user' else 'Claude'}: {str(getattr(t, 'text', ''))[:700]}".replace(chr(10), " ") for t in (history or [])[-4:]]
     talk = ("The conversation so far:" + chr(10) + chr(10).join(turns) + chr(10) + chr(10)) if turns else ""
     add, ups, ask = await _plan_all(agent, sheet, note, talk)

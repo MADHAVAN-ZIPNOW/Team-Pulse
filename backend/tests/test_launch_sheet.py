@@ -219,3 +219,39 @@ async def test_a_long_message_is_planned_in_parts_with_the_same_product_and_full
     assert "part 2 of" in agent.claude.prompts[1] and "DoseCircle" in agent.claude.prompts[1]
     assert FakeScript.grid[5][2] == "L" * 3000 and FakeScript.grid[3][2] == "Meds on time"
     assert "I wrote this" in text and "L" * 100 not in text
+
+
+# ---- "Product tagline" is an ordinary item, and "which rows are blank?" is answered from the sheet ----
+THREE = [
+    ["Checklist", "", "", "", ""],
+    ["1. Product foundation", "", "", "", ""],
+    ["Product name finalized", "Iyampal", "Happy Pages", "Dhisai", ""],
+    ["Product tagline", "Learn", "Every book", "Find power", ""],
+    ["Product category defined", "", "", "Maps", ""],
+    ["2. Branding", "", "", "", ""],
+    ["Logo designed", "", "Done", "", ""],
+    ["Brand colors selected", "", "", "", ""],
+    ["Domain name finalized", "n/a", "n/a", "n/a", ""],
+]
+
+
+def test_only_the_name_key_is_the_name_row_and_tagline_counts_as_an_item():
+    s = ls.Sheet(THREE)
+    assert s.name_row == 3 and s.products == {"Iyampal": 2, "Happy Pages": 3, "Dhisai": 4}
+    assert s.progress() == {"Iyampal": (1, 4), "Happy Pages": (2, 4), "Dhisai": (2, 4)}   # tagline, category, logo, colours are the 4 items; n/a rows leave the total
+
+
+def test_gaps_are_read_from_the_real_sheet():
+    assert ls.asks_gaps("all three columns which row left c? blank") and ls.asks_gaps("which rows are still empty in the checklist")
+    assert not ls.asks_gaps("Dhisai logo is compass arrow") and not ls.asks_gaps("what is the weather")
+    text = ls.gaps_report(ls.Sheet(THREE), "all three columns which row left blank")
+    assert "Blank in all 3 columns: 1 row(s)" in text and "row 8: Brand colors selected" in text   # only colours is empty everywhere
+    assert "Dhisai: 2 blank of 4" in text and "Domain name" not in text                           # n/a rows are not gaps
+    one = ls.gaps_report(ls.Sheet(THREE), "what is left blank for Dhisai")
+    assert "row 7: Logo designed" in one and "Iyampal" not in one and "Happy Pages" not in one
+
+
+async def test_a_gaps_question_is_answered_without_claude_or_writing(monkeypatch):
+    FakeScript.grid = [r[:] for r in THREE]
+    text, proposal = await ls.handle(object(), "all three columns which row left blank?")
+    assert proposal is None and "Blank in all 3 columns" in text and FakeScript.sent == []
