@@ -130,3 +130,27 @@ def test_a_sheet_question_is_answered_without_starting_the_azure_assistant(monke
     session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="o"), claude_source="own", claude_token="t")
     out = asyncio.run(chat_routes.ask(AskRequest(organization="o", question="ideas similar to DoseCircle", source="sheet"), request, None, get_settings(), session))
     assert out.answer == "VisitCircle is similar."
+
+
+def test_a_claude_usage_question_is_answered_from_live_usage_not_from_azure(monkeypatch):
+    from app.config import get_settings as gs
+    from app.routes import chat_routes
+    from app.schemas.ask import AskRequest
+    from app.services.claude_usage import ClaudeUsage
+    monkeypatch.setenv("ADMIN_EMAILS", "a@b.c")
+    gs.cache_clear()
+    got = {}
+    async def quick(service, settings, body, context_text, token):
+        got["ctx"] = context_text
+        return "Happy Pages is 100%."
+    monkeypatch.setattr(chat_routes, "_quick_answer", quick)
+    monkeypatch.setattr(chat_routes, "build_azure_server", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Azure assistant must not start")))
+    tokens = {"Abi": "sk-ant-" + "a" * 30}
+    usage = ClaudeUsage(["Abi"], "Abi", tokens)
+    usage.record_event({"feature": "Happy Pages", "app": "kids", "token": tokens["Abi"], "ok": True, "input": 10, "output": 10})
+    state = SimpleNamespace(claude=FakeClaude("{}"), claude_usage=usage, switcher=SimpleNamespace(percent=90), claude_limits=None, team_review=None, sheets=None, auto=None)
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    session = SimpleNamespace(user=SimpleNamespace(email="a@b.c", name="A", object_id="o"), claude_source="own", claude_token="t")
+    out = asyncio.run(chat_routes.ask(AskRequest(organization="o", question="how much is each app using Claude"), request, None, gs(), session))
+    assert out.answer == "Happy Pages is 100%." and "<claude_usage>" in got["ctx"] and "Happy Pages: 100.0% of tokens" in got["ctx"]
+    gs.cache_clear()
