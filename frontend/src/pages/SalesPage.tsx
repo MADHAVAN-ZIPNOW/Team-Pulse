@@ -1,17 +1,20 @@
 import { useEffect, useState, type ReactNode } from "react";
+import {
+  CalendarClock, Columns3, Copy, ExternalLink, Mail, MessageSquare, Package, Pencil, Plus, Radar, Search, Trash2, Users, X,
+} from "lucide-react";
 import { api, type SalesLead, type SalesOverview, type SalesProduct } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
 import { formatWhen } from "../lib/time";
-import { Card, Empty, ErrorState, Spinner } from "../components/common";
+import { ErrorState, Spinner } from "../components/common";
 
 type Tab = "find" | "products" | "leads" | "stage" | "next" | "ask";
-const TABS: { id: Tab; label: string }[] = [
-  { id: "find", label: "Find customers" },
-  { id: "products", label: "Products" },
-  { id: "leads", label: "Leads" },
-  { id: "stage", label: "Stage" },
-  { id: "next", label: "Next step" },
-  { id: "ask", label: "Ask in chat" },
+const TABS: { id: Tab; label: string; icon: typeof Users }[] = [
+  { id: "find", label: "Find customers", icon: Radar },
+  { id: "products", label: "Products", icon: Package },
+  { id: "leads", label: "Leads", icon: Users },
+  { id: "stage", label: "Stage", icon: Columns3 },
+  { id: "next", label: "Next step", icon: CalendarClock },
+  { id: "ask", label: "Ask in chat", icon: MessageSquare },
 ];
 const QUESTIONS = [
   "Which leads need a follow-up this week?",
@@ -19,69 +22,176 @@ const QUESTIONS = [
   "Show the high intent leads for Happy Pages",
   "How many leads are in each sales stage?",
 ];
-const INPUT = "rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-sm text-slate-100 outline-none focus:border-sky-500";
-const BTN = "rounded bg-sky-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-40";
-const BTN2 = "rounded border border-slate-700 px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-950 disabled:opacity-40";
+const INPUT = "h-9 rounded-md border border-slate-700 bg-white px-3 text-sm text-slate-100 outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-900";
+const AREA = "w-full rounded-md border border-slate-700 bg-white px-3 py-2 text-sm text-slate-100 outline-none focus:border-sky-600 focus:ring-2 focus:ring-sky-900";
+const BTN = "inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-40";
+const BTN2 = "inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-white px-3 text-sm font-medium text-slate-200 hover:bg-slate-950 disabled:opacity-40";
+const PANEL = "rounded-lg border border-slate-800 bg-white shadow-sm";
 const INTENT: Record<string, string> = { high: "bg-emerald-950 text-emerald-300", medium: "bg-amber-950 text-amber-300", low: "bg-slate-950 text-slate-400" };
+const STAGE_DOT: Record<string, string> = { New: "bg-sky-600", Contacted: "bg-violet-500", Demo: "bg-amber-500", Proposal: "bg-orange-500", Won: "bg-emerald-600", Lost: "bg-slate-600" };
 
-const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in local time
+const day = (offset = 0) => new Date(Date.now() + offset * 86400_000).toLocaleDateString("en-CA"); // YYYY-MM-DD in local time
+const shortDate = (s: string) => new Date(`${s}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 const isOpen = (x: SalesLead) => x.stage !== "Won" && x.stage !== "Lost";
 const message = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong");
 
-function Ext({ href, children }: { href: string; children: ReactNode }) {
-  return <a href={href} target="_blank" rel="noreferrer noopener" className="text-sky-600 hover:underline">{children} ↗</a>;
-}
-
 type Run = (action: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
-/** One person: what they asked for, where, and what we do next. */
-function Lead({ x, data, run }: { x: SalesLead; data: SalesOverview; run: Run }) {
-  const [step, setStep] = useState(x.next_step);
-  const [owner, setOwner] = useState(x.owner);
-  const [copied, setCopied] = useState(false);
-  useEffect(() => { setStep(x.next_step); setOwner(x.owner); }, [x.next_step, x.owner]);
-  const save = (body: Parameters<typeof api.salesLeadSave>[1]) => run(() => api.salesLeadSave(x.id, body));
+// ---- small pieces ---------------------------------------------------------------------------------
+function Avatar({ name, size = "h-9 w-9 text-sm" }: { name: string; size?: string }) {
+  const clean = name.replace(/^(u\/|@)/i, "").trim();
+  const letters = clean.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
+  const tones = ["bg-sky-900 text-sky-100", "bg-emerald-950 text-emerald-300", "bg-amber-950 text-amber-300", "bg-red-950 text-red-300", "bg-violet-100 text-violet-800"];
+  const tone = tones[[...clean].reduce((n, c) => n + c.charCodeAt(0), 0) % tones.length];
+  return <span aria-hidden className={`inline-flex shrink-0 items-center justify-center rounded-full font-semibold ${size} ${tone}`}>{letters}</span>;
+}
+
+function Intent({ value }: { value: SalesLead["intent"] }) {
+  return <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${INTENT[value]}`}>{value}</span>;
+}
+
+function Due({ x }: { x: SalesLead }) {
+  if (!x.due) return <span className="text-slate-600">—</span>;
+  const late = isOpen(x) && x.due < day();
+  return <span className={`whitespace-nowrap ${late ? "font-semibold text-red-300" : "text-slate-300"}`}>{shortDate(x.due)}{late ? " · late" : ""}</span>;
+}
+
+function Ext({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <article className="rounded-lg border border-slate-800 bg-white p-3.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-semibold text-slate-100">{x.name}</h3>
-        <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase ${INTENT[x.intent]}`}>{x.intent} intent</span>
-        {x.product && <span className="rounded bg-sky-950 px-1.5 py-0.5 text-[11px] font-semibold text-sky-300">{x.product}</span>}
-        <span className="text-xs text-slate-500">{[x.platform, x.country, x.posted].filter(Boolean).join(" · ")}</span>
-        <span className="ml-auto flex gap-3 text-xs">
-          <Ext href={x.url}>Open post</Ext>
-          {x.profile_url && <Ext href={x.profile_url}>Profile</Ext>}
-        </span>
-      </div>
-      {x.need && <p className="mt-1.5 text-sm text-slate-200"><strong>Needs: </strong>{x.need}</p>}
-      {x.expected_product && <p className="text-[13px] text-slate-300"><strong>Expects: </strong>{x.expected_product}</p>}
-      {x.quote && <p className="mt-1 text-[13px] italic text-slate-400">“{x.quote}”</p>}
-      {x.why_fit && <p className="text-[13px] text-slate-400">{x.why_fit}</p>}
-      {x.suggested_reply && (
-        <details className="mt-1 text-[13px] text-slate-300">
-          <summary className="cursor-pointer text-sky-600">Reply you could post</summary>
-          <p className="mt-1 rounded border border-slate-800 bg-slate-950 p-2">{x.suggested_reply}</p>
-          <button className="mt-1 text-xs text-sky-600 hover:underline" onClick={() => { navigator.clipboard?.writeText(x.suggested_reply).then(() => setCopied(true)).catch(() => {}); }}>{copied ? "Copied" : "Copy"}</button>
-        </details>
-      )}
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2.5">
-        <select aria-label="Stage" value={x.stage} onChange={(e) => save({ stage: e.target.value })} className={INPUT}>
-          {data.stages.map((s) => <option key={s}>{s}</option>)}
-        </select>
-        <input aria-label="Who is talking to them" placeholder="Who is talking to them" maxLength={80} value={owner} onChange={(e) => setOwner(e.target.value)} onBlur={() => owner !== x.owner && save({ owner })} className={`${INPUT} w-44`} />
-        <input aria-label="Next step" placeholder="Next step" maxLength={300} value={step} onChange={(e) => setStep(e.target.value)} onBlur={() => step !== x.next_step && save({ next_step: step })} className={`${INPUT} min-w-[12rem] flex-1`} />
-        <input aria-label="Do it by" type="date" value={x.due} onChange={(e) => save({ due: e.target.value })} className={INPUT} />
-        {data.isAdmin && (
-          <button className={BTN2} disabled={!data.mailReady} title={x.emailed_at ? "Already e-mailed once" : "E-mail this person's details to the team"} onClick={() => run(() => api.salesEmail([x.id]), "E-mailed to the team.")}>
-            {x.emailed_at ? "✓ E-mail again" : "E-mail team"}
-          </button>
-        )}
-        <button className="text-xs text-red-300 hover:underline" onClick={() => window.confirm(`Remove ${x.name} from the leads?`) && run(() => api.salesLeadDelete(x.id))}>Remove</button>
-      </div>
-    </article>
+    <a href={href} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-sky-600 hover:underline">
+      {children} <ExternalLink size={12} aria-hidden />
+    </a>
   );
 }
 
+function Blank({ icon: Icon, title, text, action }: { icon: typeof Users; title: string; text: string; action?: ReactNode }) {
+  return (
+    <div className={`${PANEL} flex flex-col items-center px-6 py-14 text-center`}>
+      <span className="flex h-12 w-12 items-center justify-center rounded-full bg-sky-950 text-sky-600"><Icon size={22} aria-hidden /></span>
+      <p className="mt-3 text-base font-semibold text-slate-100">{title}</p>
+      <p className="mt-1 max-w-md text-sm text-slate-400">{text}</p>
+      {action && <div className="mt-4">{action}</div>}
+    </div>
+  );
+}
+
+function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+  return (
+    <label className={`flex flex-col gap-1 text-xs font-semibold text-slate-400 ${wide ? "col-span-2" : ""}`}>
+      {label}
+      {children}
+    </label>
+  );
+}
+
+/** A panel that slides over the right side; Escape or the dimmed area closes it. */
+function Drawer({ title, onClose, children, footer }: { title: ReactNode; onClose: () => void; children: ReactNode; footer: ReactNode }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end">
+      <button aria-label="Close" tabIndex={-1} className="absolute inset-0 cursor-default bg-black/30" onClick={onClose} />
+      <aside role="dialog" aria-modal="true" className="relative flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
+          <div className="min-w-0">{title}</div>
+          <button autoFocus aria-label="Close" onClick={onClose} className="rounded-md p-1 text-slate-400 hover:bg-slate-950"><X size={18} /></button>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-slate-800 bg-slate-950/50 px-5 py-3">{footer}</footer>
+      </aside>
+    </div>
+  );
+}
+
+/** Everything about one person, and what we do next. */
+function LeadDrawer({ x, data, run, onClose }: { x: SalesLead; data: SalesOverview; run: Run; onClose: () => void }) {
+  const [form, setForm] = useState({ stage: x.stage, owner: x.owner, next_step: x.next_step, due: x.due, notes: x.notes });
+  const [copied, setCopied] = useState(false);
+  const changed = (Object.keys(form) as (keyof typeof form)[]).some((k) => form[k] !== x[k]);
+  const block = (label: string, text: string) => text && (
+    <div>
+      <p className="text-xs font-semibold text-slate-400">{label}</p>
+      <p className="mt-0.5 text-sm text-slate-200">{text}</p>
+    </div>
+  );
+  return (
+    <Drawer
+      onClose={onClose}
+      title={
+        <div className="flex items-center gap-3">
+          <Avatar name={x.name} />
+          <div className="min-w-0">
+            <h2 className="truncate text-base font-semibold text-slate-100">{x.name}</h2>
+            <p className="text-xs text-slate-500">{[x.platform, x.country, x.posted].filter(Boolean).join(" · ")}</p>
+          </div>
+        </div>
+      }
+      footer={
+        <>
+          <button className={BTN} disabled={!changed} onClick={async () => { if (await run(() => api.salesLeadSave(x.id, form), "Lead saved.")) onClose(); }}>Save changes</button>
+          {data.isAdmin && (
+            <button className={BTN2} disabled={!data.mailReady} title={x.emailed_at ? "Already e-mailed once" : "E-mail this person's details to the team"} onClick={() => run(() => api.salesEmail([x.id]), "E-mailed to the team.")}>
+              <Mail size={15} aria-hidden /> {x.emailed_at ? "E-mail again" : "E-mail team"}
+            </button>
+          )}
+          <button className="ml-auto inline-flex items-center gap-1 text-sm text-red-300 hover:underline" onClick={async () => { if (window.confirm(`Remove ${x.name} from the leads?`) && await run(() => api.salesLeadDelete(x.id))) onClose(); }}>
+            <Trash2 size={14} aria-hidden /> Remove
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <Intent value={x.intent} />
+          {x.product && <span className="rounded-full bg-sky-950 px-2 py-0.5 text-xs font-semibold text-sky-300">{x.product}</span>}
+          <span className="ml-auto flex gap-4">
+            <Ext href={x.url}>Open post</Ext>
+            {x.profile_url && <Ext href={x.profile_url}>Profile</Ext>}
+          </span>
+        </div>
+        {block("Needs", x.need)}
+        {block("Expects", x.expected_product)}
+        {x.quote && <blockquote className="border-l-4 border-slate-700 pl-3 text-sm italic text-slate-400">“{x.quote}”</blockquote>}
+        {block("Why it fits", x.why_fit)}
+        {x.suggested_reply && (
+          <div className="rounded-md border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold text-slate-400">Reply you could post</p>
+              <button className="inline-flex items-center gap-1 text-xs text-sky-600 hover:underline" onClick={() => { navigator.clipboard?.writeText(x.suggested_reply).then(() => setCopied(true)).catch(() => {}); }}>
+                <Copy size={12} aria-hidden /> {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-slate-200">{x.suggested_reply}</p>
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-3 border-t border-slate-800 pt-4">
+          <Field label="Stage">
+            <select value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value })} className={INPUT}>
+              {data.stages.map((s) => <option key={s}>{s}</option>)}
+            </select>
+          </Field>
+          <Field label="Who is talking to them">
+            <input maxLength={80} value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} className={INPUT} />
+          </Field>
+          <Field label="Next step">
+            <input maxLength={300} value={form.next_step} onChange={(e) => setForm({ ...form, next_step: e.target.value })} className={INPUT} />
+          </Field>
+          <Field label="Do it by">
+            <input type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} className={INPUT} />
+          </Field>
+          <Field label="Notes" wide>
+            <textarea rows={4} maxLength={1500} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className={AREA} />
+          </Field>
+        </div>
+      </div>
+    </Drawer>
+  );
+}
+
+// ---- Find customers -------------------------------------------------------------------------------
 function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: () => void }) {
   const [product, setProduct] = useState("");
   const [countries, setCountries] = useState<string[]>(data.countries);
@@ -89,133 +199,206 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
   const [email, setEmail] = useState(data.isAdmin && data.mailReady);
   const running = data.jobs.filter((j) => j.status === "running").length;
   return (
-    <div className="space-y-4">
-      <Card title="Automatic search">
-        <div className="flex flex-wrap items-center gap-3 text-sm text-slate-300">
-          <label className="flex items-center gap-1.5 font-semibold">
-            <input type="checkbox" checked={data.auto.on} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, on: e.target.checked }))} />
-            Search by itself
-          </label>
-          <label className="flex items-center gap-1.5">
-            every
-            <select value={data.auto.minutes} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, minutes: Number(e.target.value) }))} className={INPUT}>
-              {[[30, "30 minutes"], [60, "1 hour"], [180, "3 hours"], [360, "6 hours"], [720, "12 hours"], [1440, "day"]].map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5" title={data.mailTo.join(", ")}>
-            <input type="checkbox" checked={data.auto.email} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, email: e.target.checked }))} />
-            E-mail new people to the team
-          </label>
-          {data.isAdmin && (
-            <button className={BTN2} title="Sends a test Sales e-mail to your own address only" onClick={() => run(() => api.salesTestMail(), "Test e-mail sent to your address. Check your inbox.")}>
-              Send test e-mail
+    <div className="grid gap-4 xl:grid-cols-[26rem_1fr]">
+      <div className="space-y-4">
+        <section className={`${PANEL} p-4`}>
+          <h2 className="text-sm font-semibold text-slate-100">Search now</h2>
+          <p className="mt-0.5 text-[13px] text-slate-400">Public posts and comments from people asking for what we sell.</p>
+          <div className="mt-3 space-y-3">
+            <Field label="Product">
+              <select value={product} onChange={(e) => setProduct(e.target.value)} className={INPUT}>
+                <option value="">All products, and what else people ask for</option>
+                {data.products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              {data.countries.map((c) => {
+                const on = countries.includes(c);
+                return (
+                  <button key={c} aria-pressed={on} onClick={() => setCountries(on ? countries.filter((v) => v !== c) : [...countries, c])}
+                    className={`rounded-full border px-3 py-1 text-xs font-semibold ${on ? "border-sky-600 bg-sky-950 text-sky-600" : "border-slate-700 text-slate-400 hover:bg-slate-950"}`}>
+                    {c}
+                  </button>
+                );
+              })}
+            </div>
+            <Field label="Anything else to look for (optional)">
+              <input placeholder="e.g. schools that want Tamil learning games" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} className={INPUT} />
+            </Field>
+            {data.isAdmin && (
+              <label className="flex items-center gap-2 text-sm text-slate-300" title={data.mailTo.join(", ")}>
+                <input type="checkbox" checked={email} disabled={!data.mailReady} onChange={(e) => setEmail(e.target.checked)} />
+                E-mail new people to the team ({data.mailTo.length})
+              </label>
+            )}
+            <button className={`${BTN} w-full`} disabled={countries.length === 0 || running >= 2} onClick={() => run(() => api.salesSearch({ product_id: product, countries, note, email }), "Search started. It takes several minutes.")}>
+              <Search size={15} aria-hidden /> Find customers
             </button>
-          )}
-        </div>
-        <p className="mt-2 text-[13px] text-slate-400">
-          {data.auto.on ? "Each time it takes the next product, then one search over all of them. It uses the Claude limit every time." : "Off: searches start only when you press the button below."}
-          {data.auto.last ? ` Last started ${formatWhen(data.auto.last)}.` : ""}
-          {data.auto.email && !data.mailReady ? " E-mail is not ready, so new people are only saved here." : ""}
-        </p>
-      </Card>
-      <Card title="Search now">
-        <p className="text-[13px] text-slate-400">Claude searches public posts and comments (Reddit, X, LinkedIn, Quora, forums and more) for people asking for what we sell.</p>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <select aria-label="Product" value={product} onChange={(e) => setProduct(e.target.value)} className={INPUT}>
-            <option value="">All products, and what else people ask for</option>
-            {data.products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          {data.countries.map((c) => (
-            <label key={c} className="flex items-center gap-1.5 text-sm text-slate-300">
-              <input type="checkbox" checked={countries.includes(c)} onChange={(e) => setCountries(e.target.checked ? [...countries, c] : countries.filter((v) => v !== c))} />
-              {c}
+          </div>
+        </section>
+
+        <section className={`${PANEL} p-4`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-100">Automatic search</h2>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-300">
+              <input type="checkbox" checked={data.auto.on} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, on: e.target.checked }))} />
+              {data.auto.on ? "On" : "Off"}
             </label>
-          ))}
-        </div>
-        <input aria-label="Anything else to look for" placeholder="Anything else to look for (optional), e.g. schools that want Tamil learning games" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} className={`${INPUT} mt-3 w-full`} />
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <button className={BTN} disabled={countries.length === 0 || running >= 2} onClick={() => run(() => api.salesSearch({ product_id: product, countries, note, email }), "Search started. It takes several minutes.")}>Find customers</button>
-          {data.isAdmin && (
-            <label className="flex items-center gap-1.5 text-sm text-slate-300" title={data.mailTo.join(", ")}>
-              <input type="checkbox" checked={email} disabled={!data.mailReady} onChange={(e) => setEmail(e.target.checked)} />
-              E-mail new people to the {data.mailTo.length} Problem Radar recipients
+          </div>
+          <div className="mt-3 space-y-3">
+            <Field label="How often">
+              <select value={data.auto.minutes} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, minutes: Number(e.target.value) }))} className={INPUT}>
+                {[[30, "Every 30 minutes"], [60, "Every hour"], [180, "Every 3 hours"], [360, "Every 6 hours"], [720, "Every 12 hours"], [1440, "Once a day"]].map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+              </select>
+            </Field>
+            <label className="flex items-center gap-2 text-sm text-slate-300" title={data.mailTo.join(", ")}>
+              <input type="checkbox" checked={data.auto.email} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, email: e.target.checked }))} />
+              E-mail new people to the team
             </label>
-          )}
-          {data.isAdmin && !data.mailReady && <span className="text-xs text-amber-300">E-mail is not ready: it needs the radar mailbox and at least one recipient.</span>}
-        </div>
-      </Card>
-      {data.jobs.map((j) => (
-        <Card key={j.id} title={`${j.auto ? "Automatic · " : ""}${j.title} · ${j.countries.join(", ")}`}>
-          {j.status === "running" && <Spinner label="Claude is searching. You can leave this page; the results are saved." />}
-          {j.status === "error" && <ErrorState message={j.error} />}
-          {j.status === "done" && (
-            <div className="space-y-1.5 text-sm text-slate-200">
-              <p><strong>{j.found}</strong> new {j.found === 1 ? "person" : "people"} found. {j.found > 0 && <button className="text-sky-600 hover:underline" onClick={goLeads}>See them in Leads</button>}</p>
-              {j.summary && <p className="text-slate-400">{j.summary}</p>}
-              {j.mail && <p className="text-slate-400">{j.mail}</p>}
-              {j.demand.length > 0 && (
-                <div>
-                  <p className="font-semibold">People are also asking for:</p>
-                  <ul className="list-disc pl-5 text-[13px] text-slate-300">
-                    {j.demand.map((d, i) => <li key={i}>{d.idea}{d.who ? ` (${d.who})` : ""} {d.example_url && <Ext href={d.example_url}>example</Ext>}</li>)}
-                  </ul>
-                </div>
+            {data.isAdmin && (
+              <button className={`${BTN2} w-full`} title="Sends a test Sales e-mail to your own address only" onClick={() => run(() => api.salesTestMail(), "Test e-mail sent to your address. Check your inbox.")}>
+                <Mail size={15} aria-hidden /> Send test e-mail
+              </button>
+            )}
+            <p className="text-xs text-slate-500">
+              Takes one product at a time, then all of them. Each search uses the Claude limit.
+              {data.auto.last ? ` Last started ${formatWhen(data.auto.last)}.` : ""}
+            </p>
+            {!data.mailReady && <p className="rounded-md bg-amber-950 px-2.5 py-1.5 text-xs text-amber-300">E-mail is not ready: it needs the radar mailbox and at least one recipient.</p>}
+          </div>
+        </section>
+      </div>
+
+      <div className="min-w-0 space-y-3">
+        <h2 className="text-sm font-semibold text-slate-200">Recent searches</h2>
+        {data.jobs.length === 0 && <Blank icon={Radar} title="No searches yet" text="Start one on the left. The automatic search also shows here when it runs." />}
+        {data.jobs.map((j) => (
+          <article key={j.id} className={`${PANEL} p-4`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-100">{j.title}</h3>
+              {j.auto && <span className="rounded-full bg-slate-950 px-2 py-0.5 text-[11px] font-semibold text-slate-400">Automatic</span>}
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${j.status === "done" ? "bg-emerald-950 text-emerald-300" : j.status === "error" ? "bg-red-950 text-red-300" : "bg-sky-950 text-sky-300"}`}>
+                {j.status === "done" ? "Done" : j.status === "error" ? "Failed" : "Searching"}
+              </span>
+              <span className="ml-auto text-xs text-slate-500">{formatWhen(j.started)}</span>
+            </div>
+            <p className="text-xs text-slate-500">{j.countries.join(", ")}</p>
+            <div className="mt-2 space-y-1.5 text-sm text-slate-300">
+              {j.status === "running" && <Spinner label="Claude is searching. You can leave this page; the results are saved." />}
+              {j.status === "error" && <p className="text-red-300">{j.error}</p>}
+              {j.status === "done" && (
+                <>
+                  <p><strong className="text-slate-100">{j.found}</strong> new {j.found === 1 ? "person" : "people"} found. {j.found > 0 && <button className="text-sky-600 hover:underline" onClick={goLeads}>View leads</button>}</p>
+                  {j.summary && <p className="text-slate-400">{j.summary}</p>}
+                  {j.mail && <p className="text-slate-400">{j.mail}</p>}
+                  {j.demand.length > 0 && (
+                    <div className="border-t border-slate-800 pt-2">
+                      <p className="text-xs font-semibold text-slate-400">People are also asking for</p>
+                      <ul className="list-disc pl-5 text-[13px]">
+                        {j.demand.map((d, i) => <li key={i}>{d.idea}{d.who ? ` (${d.who})` : ""} {d.example_url && <Ext href={d.example_url}>example</Ext>}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                </>
               )}
             </div>
-          )}
-        </Card>
-      ))}
+          </article>
+        ))}
+      </div>
     </div>
   );
 }
 
-const BLANK = { id: "", name: "", description: "", audience: "" };
+// ---- Products -------------------------------------------------------------------------------------
+const NEW_PRODUCT = { id: "", name: "", description: "", audience: "" };
+
+function ProductDrawer({ product, run, onClose }: { product: SalesProduct; run: Run; onClose: () => void }) {
+  const [form, setForm] = useState<SalesProduct>(product);
+  return (
+    <Drawer
+      onClose={onClose}
+      title={<h2 className="text-base font-semibold text-slate-100">{product.id ? "Edit product" : "Add product"}</h2>}
+      footer={
+        <>
+          <button form="sales-product" type="submit" className={BTN}>Save product</button>
+          <button type="button" className={BTN2} onClick={onClose}>Cancel</button>
+        </>
+      }
+    >
+      <form id="sales-product" className="grid grid-cols-2 gap-4" onSubmit={async (e) => { e.preventDefault(); if (await run(() => api.salesProductSave(form.id, form), "Product saved.")) onClose(); }}>
+        <Field label="Name" wide><input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={INPUT} /></Field>
+        <Field label="What it does" wide><textarea required rows={6} maxLength={1500} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={AREA} /></Field>
+        <Field label="Who may buy it" wide><textarea rows={3} maxLength={400} value={form.audience} onChange={(e) => setForm({ ...form, audience: e.target.value })} className={AREA} /></Field>
+      </form>
+    </Drawer>
+  );
+}
 
 function Products({ data, run }: { data: SalesOverview; run: Run }) {
-  const [form, setForm] = useState<SalesProduct>(BLANK);
+  const [edit, setEdit] = useState<SalesProduct | null>(null);
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_24rem]">
-      <div className="space-y-3">
-        {data.products.length === 0 && <Empty>No products yet. Add one.</Empty>}
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm text-slate-400">{data.products.length} {data.products.length === 1 ? "product" : "products"}. Searches look for buyers of these.</p>
+        <button className={BTN} onClick={() => setEdit(NEW_PRODUCT)}><Plus size={15} aria-hidden /> Add product</button>
+      </div>
+      {data.products.length === 0 && <Blank icon={Package} title="No products yet" text="Add a product so Claude knows what buyers to look for." />}
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {data.products.map((p) => {
           const mine = data.leads.filter((x) => x.product === p.name);
+          const stats: [string, number][] = [["Leads", mine.length], ["In progress", mine.filter((x) => isOpen(x) && x.stage !== "New").length], ["Won", mine.filter((x) => x.stage === "Won").length]];
           return (
-            <Card key={p.id} title={p.name} actions={
-              <span className="flex gap-3 text-xs">
-                <button className="text-sky-600 hover:underline" onClick={() => setForm(p)}>Edit</button>
-                <button className="text-red-300 hover:underline" onClick={() => window.confirm(`Delete the product ${p.name}?`) && run(() => api.salesProductDelete(p.id))}>Delete</button>
-              </span>
-            }>
-              <p className="text-sm text-slate-200">{p.description}</p>
-              {p.audience && <p className="mt-1 text-[13px] text-slate-400"><strong>Who may buy: </strong>{p.audience}</p>}
-              <p className="mt-1 text-xs text-slate-500">{mine.length} leads · {mine.filter((x) => x.stage === "Won").length} won</p>
-            </Card>
+            <article key={p.id} className={`${PANEL} flex flex-col`}>
+              <div className="flex items-center gap-3 px-4 pt-4">
+                <Avatar name={p.name} size="h-10 w-10 text-sm" />
+                <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-slate-100">{p.name}</h3>
+                <button aria-label={`Edit ${p.name}`} title="Edit" onClick={() => setEdit(p)} className="rounded-md p-1.5 text-slate-400 hover:bg-slate-950"><Pencil size={15} /></button>
+                <button aria-label={`Delete ${p.name}`} title="Delete" onClick={() => window.confirm(`Delete the product ${p.name}?`) && run(() => api.salesProductDelete(p.id))} className="rounded-md p-1.5 text-slate-400 hover:bg-red-950 hover:text-red-300"><Trash2 size={15} /></button>
+              </div>
+              <div className="flex-1 px-4 py-3">
+                <p className="line-clamp-3 text-sm text-slate-300" title={p.description}>{p.description}</p>
+                {p.audience && (
+                  <>
+                    <p className="mt-3 text-xs font-semibold text-slate-400">Who may buy</p>
+                    <p className="line-clamp-2 text-[13px] text-slate-300" title={p.audience}>{p.audience}</p>
+                  </>
+                )}
+              </div>
+              <dl className="grid grid-cols-3 divide-x divide-slate-800 border-t border-slate-800 text-center">
+                {stats.map(([label, value]) => (
+                  <div key={label} className="py-2.5">
+                    <dd className="text-lg font-semibold text-slate-100">{value}</dd>
+                    <dt className="text-xs text-slate-500">{label}</dt>
+                  </div>
+                ))}
+              </dl>
+            </article>
           );
         })}
       </div>
-      <Card title={form.id ? `Edit ${form.name}` : "Add a product"}>
-        <form className="space-y-2" onSubmit={async (e) => { e.preventDefault(); if (await run(() => api.salesProductSave(form.id, form), "Product saved.")) setForm(BLANK); }}>
-          <input required aria-label="Product name" placeholder="Product name" maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={`${INPUT} w-full`} />
-          <textarea required aria-label="What it does" placeholder="What it does" rows={5} maxLength={1500} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={`${INPUT} w-full`} />
-          <input aria-label="Who may buy it" placeholder="Who may buy it" maxLength={400} value={form.audience} onChange={(e) => setForm({ ...form, audience: e.target.value })} className={`${INPUT} w-full`} />
-          <div className="flex gap-2">
-            <button type="submit" className={BTN}>Save</button>
-            {form.id && <button type="button" className={BTN2} onClick={() => setForm(BLANK)}>Cancel</button>}
-          </div>
-        </form>
-      </Card>
+      {edit && <ProductDrawer product={edit} run={run} onClose={() => setEdit(null)} />}
     </div>
   );
 }
 
-function Leads({ data, run }: { data: SalesOverview; run: Run }) {
+// ---- Leads ----------------------------------------------------------------------------------------
+function Leads({ data, run, open }: { data: SalesOverview; run: Run; open: (id: string) => void }) {
+  const [text, setText] = useState("");
   const [product, setProduct] = useState("");
   const [stage, setStage] = useState("");
-  const shown = data.leads.filter((x) => (!product || x.product === product) && (!stage || x.stage === stage));
+  const [intent, setIntent] = useState("");
+  const q = text.trim().toLowerCase();
+  const shown = data.leads.filter((x) => (!product || x.product === product) && (!stage || x.stage === stage) && (!intent || x.intent === intent)
+    && (!q || [x.name, x.need, x.owner, x.country, x.platform].some((v) => v.toLowerCase().includes(q))));
   const fresh = shown.filter((x) => !x.emailed_at).slice(0, 50);
+  if (data.leads.length === 0) return <Blank icon={Users} title="No leads yet" text="Run a search on “Find customers”. People who need your products will be listed here." />;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
+        <span className="relative min-w-[14rem] flex-1">
+          <Search size={15} aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input aria-label="Search leads" placeholder="Search name, need, owner or country" value={text} onChange={(e) => setText(e.target.value)} className={`${INPUT} w-full pl-9`} />
+        </span>
         <select aria-label="Filter by product" value={product} onChange={(e) => setProduct(e.target.value)} className={INPUT}>
           <option value="">All products</option>
           {data.products.map((p) => <option key={p.id}>{p.name}</option>)}
@@ -224,77 +407,162 @@ function Leads({ data, run }: { data: SalesOverview; run: Run }) {
           <option value="">All stages</option>
           {data.stages.map((s) => <option key={s}>{s}</option>)}
         </select>
-        <span className="text-xs text-slate-500">{shown.length} of {data.leads.length}</span>
+        <select aria-label="Filter by intent" value={intent} onChange={(e) => setIntent(e.target.value)} className={INPUT}>
+          <option value="">Any intent</option>
+          <option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+        </select>
         {data.isAdmin && fresh.length > 0 && (
-          <button className={`${BTN2} ml-auto`} disabled={!data.mailReady} title={data.mailTo.join(", ")}
+          <button className={BTN2} disabled={!data.mailReady} title={data.mailTo.join(", ")}
             onClick={() => window.confirm(`E-mail ${fresh.length} leads to ${data.mailTo.length} people?`) && run(() => api.salesEmail(fresh.map((x) => x.id)), "E-mailed to the team.")}>
-            E-mail {fresh.length} not yet sent
+            <Mail size={15} aria-hidden /> E-mail {fresh.length} unsent
           </button>
         )}
       </div>
-      <p className="text-xs text-slate-500">Found by Claude in public posts: open the post and check it before contacting anyone.</p>
-      {shown.length === 0 && <Empty>No leads here yet. Use “Find customers”.</Empty>}
-      {shown.map((x) => <Lead key={x.id} x={x} data={data} run={run} />)}
-    </div>
-  );
-}
-
-function Stages({ data, run }: { data: SalesOverview; run: Run }) {
-  return (
-    <div className="grid auto-cols-[minmax(13rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2">
-      {data.stages.map((s) => {
-        const list = data.leads.filter((x) => x.stage === s);
-        return (
-          <section key={s} aria-label={s} className="min-w-0 rounded-lg border border-slate-800 bg-slate-950 p-2">
-            <h3 className="mb-2 text-sm font-semibold text-slate-200">{s} <span className="text-slate-500">({list.length})</span></h3>
-            <div className="space-y-2">
-              {list.map((x) => (
-                <div key={x.id} className="rounded border border-slate-800 bg-white p-2 text-[13px]">
-                  <p className="font-semibold text-slate-100">{x.name}</p>
-                  <p className="text-xs text-slate-500">{[x.product, x.owner].filter(Boolean).join(" · ")}</p>
-                  <p className="line-clamp-3 text-slate-300">{x.need}</p>
-                  <p className="mt-1 flex items-center justify-between gap-2 text-xs">
-                    <Ext href={x.url}>Post</Ext>
-                    <select aria-label={`Stage of ${x.name}`} value={x.stage} onChange={(e) => run(() => api.salesLeadSave(x.id, { stage: e.target.value }))} className="rounded border border-slate-700 bg-white px-1 py-0.5">
-                      {data.stages.map((v) => <option key={v}>{v}</option>)}
+      <div className={`${PANEL} overflow-x-auto`}>
+        <table className="w-full min-w-[60rem] table-fixed text-left text-sm">
+          <thead className="border-b border-slate-800 bg-slate-950/60 text-xs font-semibold text-slate-400">
+            <tr>
+              <th className="w-56 px-4 py-2.5">Person</th>
+              <th className="px-3 py-2.5">Needs</th>
+              <th className="w-36 px-3 py-2.5">Product</th>
+              <th className="w-24 px-3 py-2.5">Intent</th>
+              <th className="w-36 px-3 py-2.5">Stage</th>
+              <th className="w-28 px-3 py-2.5">Owner</th>
+              <th className="w-28 px-3 py-2.5">Due</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800">
+            {shown.map((x) => (
+              <tr key={x.id} onClick={() => open(x.id)} className="cursor-pointer align-middle hover:bg-slate-950/60">
+                <td className="px-4 py-2.5">
+                  <span className="flex items-center gap-2.5">
+                    <Avatar name={x.name} size="h-8 w-8 text-xs" />
+                    <span className="min-w-0">
+                      <button className="block max-w-full truncate font-semibold text-slate-100 hover:text-sky-600" onClick={(e) => { e.stopPropagation(); open(x.id); }}>{x.name}</button>
+                      <span className="block truncate text-xs text-slate-500">{[x.platform, x.country].filter(Boolean).join(" · ")}</span>
+                    </span>
+                  </span>
+                </td>
+                <td className="px-3 py-2.5"><span className="line-clamp-2 text-slate-300">{x.need}</span></td>
+                <td className="truncate px-3 py-2.5 text-slate-300">{x.product || "—"}</td>
+                <td className="px-3 py-2.5"><Intent value={x.intent} /></td>
+                <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                  <span className="flex items-center gap-2">
+                    <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${STAGE_DOT[x.stage]}`} />
+                    <select aria-label={`Stage of ${x.name}`} value={x.stage} onChange={(e) => run(() => api.salesLeadSave(x.id, { stage: e.target.value }))} className="min-w-0 flex-1 cursor-pointer rounded-md border border-transparent bg-transparent py-1 text-sm text-slate-200 hover:border-slate-700">
+                      {data.stages.map((s) => <option key={s}>{s}</option>)}
                     </select>
-                  </p>
-                </div>
-              ))}
-            </div>
-          </section>
-        );
-      })}
+                  </span>
+                </td>
+                <td className="truncate px-3 py-2.5 text-slate-300">{x.owner || <span className="text-slate-600">—</span>}</td>
+                <td className="px-3 py-2.5"><Due x={x} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {shown.length === 0 && <p className="px-4 py-8 text-center text-sm text-slate-500">No lead matches these filters.</p>}
+      </div>
+      <p className="text-xs text-slate-500">{shown.length} of {data.leads.length} leads. Found in public posts: check the post before contacting anyone.</p>
     </div>
   );
 }
 
-function NextSteps({ data, run }: { data: SalesOverview; run: Run }) {
-  const now = today();
-  const week = new Date(Date.now() + 7 * 86400_000).toLocaleDateString("en-CA");
-  const open = data.leads.filter((x) => isOpen(x) && (x.next_step || x.due)).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
-  const groups: [string, SalesLead[]][] = [
-    ["Late", open.filter((x) => x.due && x.due < now)],
-    ["Next 7 days", open.filter((x) => x.due >= now && x.due <= week)],
-    ["Later", open.filter((x) => x.due > week)],
-    ["No date", open.filter((x) => !x.due)],
-  ];
-  if (open.length === 0) return <Empty>No next steps yet. Write one on a lead in the “Leads” tab.</Empty>;
+// ---- Stage board ----------------------------------------------------------------------------------
+function Stages({ data, run, open }: { data: SalesOverview; run: Run; open: (id: string) => void }) {
+  const [over, setOver] = useState("");
   return (
-    <div className="space-y-4">
-      {groups.filter(([, list]) => list.length > 0).map(([title, list]) => (
-        <section key={title} className="space-y-2">
-          <h3 className={`text-sm font-semibold ${title === "Late" ? "text-red-300" : "text-slate-200"}`}>{title} ({list.length})</h3>
-          {list.map((x) => <Lead key={x.id} x={x} data={data} run={run} />)}
+    <div className="flex h-full min-h-[24rem] flex-col gap-3">
+      <p className="text-sm text-slate-400">Drag a card to another column to change its stage. Click a card to see details.</p>
+      <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2">
+        {data.stages.map((s) => {
+          const list = data.leads.filter((x) => x.stage === s);
+          return (
+            <section key={s} aria-label={s}
+              onDragOver={(e) => { e.preventDefault(); setOver(s); }}
+              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(""); }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setOver("");
+                const id = e.dataTransfer.getData("text/plain");
+                if (data.leads.some((x) => x.id === id && x.stage !== s)) run(() => api.salesLeadSave(id, { stage: s }));
+              }}
+              className={`flex min-w-[10.5rem] flex-1 basis-0 flex-col rounded-lg border ${over === s ? "border-sky-600 bg-sky-950" : "border-slate-800 bg-slate-950"}`}>
+              <header className="flex shrink-0 items-center gap-2 px-3 py-2.5">
+                <span aria-hidden className={`h-2.5 w-2.5 rounded-full ${STAGE_DOT[s]}`} />
+                <h3 className="text-sm font-semibold text-slate-100">{s}</h3>
+                <span className="ml-auto rounded-full bg-white px-2 text-xs font-semibold text-slate-400">{list.length}</span>
+              </header>
+              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
+                {list.length === 0 && <p className="rounded-md border border-dashed border-slate-700 px-2 py-4 text-center text-xs text-slate-500">No leads</p>}
+                {list.map((x) => (
+                  <button key={x.id} draggable onDragStart={(e) => e.dataTransfer.setData("text/plain", x.id)} onClick={() => open(x.id)}
+                    className="block w-full cursor-grab rounded-md border border-slate-800 bg-white p-3 text-left shadow-sm hover:border-sky-600 active:cursor-grabbing">
+                    <span className="flex items-center gap-2">
+                      <Avatar name={x.name} size="h-6 w-6 text-[10px]" />
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-slate-100">{x.name}</span>
+                    </span>
+                    <span className="mt-1.5 line-clamp-2 text-[13px] text-slate-300">{x.need}</span>
+                    {x.product && <span className="mt-2 inline-block rounded-full bg-sky-950 px-2 py-0.5 text-[11px] font-semibold text-sky-300">{x.product}</span>}
+                    <span className="mt-2 flex items-center justify-between gap-2 text-xs text-slate-500">
+                      <span className="truncate">{x.owner || "Unassigned"}</span>
+                      {x.due && <Due x={x} />}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---- Next step ------------------------------------------------------------------------------------
+function NextSteps({ data, open, goLeads }: { data: SalesOverview; open: (id: string) => void; goLeads: () => void }) {
+  const now = day();
+  const week = day(7);
+  const todo = data.leads.filter((x) => isOpen(x) && (x.next_step || x.due)).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
+  const groups: [string, string, SalesLead[]][] = [
+    ["Late", "text-red-300", todo.filter((x) => x.due && x.due < now)],
+    ["Next 7 days", "text-slate-100", todo.filter((x) => x.due >= now && x.due <= week)],
+    ["Later", "text-slate-100", todo.filter((x) => x.due > week)],
+    ["No date", "text-slate-400", todo.filter((x) => !x.due)],
+  ];
+  if (todo.length === 0) {
+    return <Blank icon={CalendarClock} title="Nothing to follow up" text="Open a lead and write its next step and date. It will show here."
+      action={data.leads.length > 0 && <button className={BTN} onClick={goLeads}>Go to leads</button>} />;
+  }
+  return (
+    <div className="mx-auto max-w-4xl space-y-5">
+      {groups.filter(([, , list]) => list.length > 0).map(([title, tone, list]) => (
+        <section key={title}>
+          <h3 className={`mb-2 text-sm font-semibold ${tone}`}>{title} <span className="text-slate-500">({list.length})</span></h3>
+          <ul className={`${PANEL} divide-y divide-slate-800`}>
+            {list.map((x) => (
+              <li key={x.id}>
+                <button onClick={() => open(x.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-slate-950/60">
+                  <Avatar name={x.name} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold text-slate-100">{x.next_step || "No next step written"}</span>
+                    <span className="block truncate text-xs text-slate-500">{[x.name, x.product, x.stage, x.owner || "Unassigned"].filter(Boolean).join(" · ")}</span>
+                  </span>
+                  <span className="text-sm"><Due x={x} /></span>
+                </button>
+              </li>
+            ))}
+          </ul>
         </section>
       ))}
     </div>
   );
 }
 
+// ---- the page -------------------------------------------------------------------------------------
 export function SalesPage({ onOpenChat }: { onOpenChat: () => void }) {
   const overview = useAsync(() => api.sales(), []);
   const [tab, setTab] = useState<Tab>("find");
+  const [openId, setOpenId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [data, setData] = useState<SalesOverview | null>(null);
@@ -306,6 +574,11 @@ export function SalesPage({ onOpenChat }: { onOpenChat: () => void }) {
     const t = setInterval(() => { api.sales().then(setData).catch(() => {}); }, running ? 5000 : 60000);
     return () => clearInterval(t);
   }, [running]);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   const run: Run = async (action, done) => {
     setError(null);
@@ -320,35 +593,73 @@ export function SalesPage({ onOpenChat }: { onOpenChat: () => void }) {
   if (overview.error && !data) return <div className="p-4"><ErrorState message={overview.error} onRetry={overview.reload} /></div>;
   if (!data) return <div className="p-4"><Spinner label="Loading Sales…" /></div>;
 
+  const stats: [string, number, string][] = [
+    ["Total leads", data.leads.length, "text-slate-100"],
+    ["New", data.leads.filter((x) => x.stage === "New").length, "text-sky-600"],
+    ["In progress", data.leads.filter((x) => isOpen(x) && x.stage !== "New").length, "text-slate-100"],
+    ["Won", data.leads.filter((x) => x.stage === "Won").length, "text-emerald-300"],
+    ["Late follow-ups", data.leads.filter((x) => isOpen(x) && x.due && x.due < day()).length, "text-red-300"],
+  ];
+  const opened = data.leads.find((x) => x.id === openId);
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-950/30">
-      <header className="shrink-0 border-b border-slate-800 bg-white px-4 pt-2.5">
-        <h1 className="text-lg font-semibold text-slate-100">Sales</h1>
-        <nav className="flex gap-1 overflow-x-auto" role="tablist">
-          {TABS.map((t) => (
-            <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}
-              className={`whitespace-nowrap px-3.5 py-2 text-sm font-semibold ${tab === t.id ? "border-b-2 border-sky-600 text-sky-600" : "text-slate-400 hover:text-slate-200"}`}>
-              {t.label}{t.id === "leads" && data.leads.length > 0 ? ` (${data.leads.length})` : ""}
+    <div className="flex h-full min-h-0 flex-col bg-slate-950">
+      <header className="shrink-0 border-b border-slate-800 bg-white px-6 pt-4">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-100">Sales</h1>
+            <p className="text-[13px] text-slate-500">Find people who need our products, and follow up until they buy.</p>
+          </div>
+          <dl className="flex flex-wrap gap-2">
+            {stats.map(([label, value, tone]) => (
+              <div key={label} className="min-w-[6.5rem] rounded-lg border border-slate-800 px-3 py-1.5">
+                <dt className="text-xs text-slate-500">{label}</dt>
+                <dd className={`text-xl font-semibold leading-tight ${tone}`}>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <nav className="mt-3 flex gap-1 overflow-x-auto" role="tablist">
+          {TABS.map(({ id, label, icon: Icon }) => (
+            <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+              className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold ${tab === id ? "border-sky-600 text-sky-600" : "border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200"}`}>
+              <Icon size={15} aria-hidden /> {label}
+              {id === "leads" && data.leads.length > 0 && <span className="rounded-full bg-slate-950 px-1.5 text-xs text-slate-400">{data.leads.length}</span>}
             </button>
           ))}
         </nav>
       </header>
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-        {error && <ErrorState message={error} />}
-        {notice && <p role="status" className="rounded border border-emerald-400/40 bg-emerald-950 px-3 py-2 text-sm text-emerald-300">{notice}</p>}
-        {tab === "find" && <Find data={data} run={run} goLeads={() => setTab("leads")} />}
-        {tab === "products" && <Products data={data} run={run} />}
-        {tab === "leads" && <Leads data={data} run={run} />}
-        {tab === "stage" && <Stages data={data} run={run} />}
-        {tab === "next" && <NextSteps data={data} run={run} />}
-        {tab === "ask" && (
-          <Card title="Ask in chat">
-            <p className="text-sm text-slate-300">The main chat can read your leads. Ask it, for example:</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-200">{QUESTIONS.map((q) => <li key={q}>{q}</li>)}</ul>
-            <button className={`${BTN} mt-3`} onClick={onOpenChat}>Open chat</button>
-          </Card>
-        )}
+      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+        <div className="mx-auto flex h-full max-w-[96rem] flex-col gap-3">
+          {error && <ErrorState message={error} />}
+          <div className="min-h-0 flex-1">
+            {tab === "find" && <Find data={data} run={run} goLeads={() => setTab("leads")} />}
+            {tab === "products" && <Products data={data} run={run} />}
+            {tab === "leads" && <Leads data={data} run={run} open={setOpenId} />}
+            {tab === "stage" && <Stages data={data} run={run} open={setOpenId} />}
+            {tab === "next" && <NextSteps data={data} open={setOpenId} goLeads={() => setTab("leads")} />}
+            {tab === "ask" && (
+              <div className="mx-auto max-w-2xl">
+                <section className={`${PANEL} p-5`}>
+                  <h2 className="text-base font-semibold text-slate-100">Ask in chat</h2>
+                  <p className="mt-1 text-sm text-slate-400">The main chat can read your leads. Click a question to copy it.</p>
+                  <div className="mt-3 space-y-2">
+                    {QUESTIONS.map((q) => (
+                      <button key={q} onClick={() => { navigator.clipboard?.writeText(q).then(() => setNotice("Question copied. Paste it in the chat.")).catch(() => {}); }}
+                        className="flex w-full items-center justify-between gap-3 rounded-md border border-slate-800 px-3 py-2.5 text-left text-sm text-slate-200 hover:border-sky-600 hover:bg-sky-950">
+                        {q} <Copy size={14} aria-hidden className="shrink-0 text-slate-500" />
+                      </button>
+                    ))}
+                  </div>
+                  <button className={`${BTN} mt-4`} onClick={onOpenChat}><MessageSquare size={15} aria-hidden /> Open chat</button>
+                </section>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
+      {opened && <LeadDrawer key={opened.id} x={opened} data={data} run={run} onClose={() => setOpenId("")} />}
+      {notice && <p role="status" className="fixed bottom-5 right-5 z-50 rounded-md border border-emerald-400/40 bg-emerald-950 px-4 py-2.5 text-sm font-semibold text-emerald-300 shadow-lg">{notice}</p>}
     </div>
   );
 }
