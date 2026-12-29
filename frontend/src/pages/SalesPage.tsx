@@ -567,7 +567,7 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
   const all = data.wishes;
   const job = data.jobs.find((j) => j.kind === "wishes");
   const running = job?.status === "running";
-  const waiting = all.filter((x) => !x.emailed_at).length;
+  const mail = data.wishMailState;
   const uniq = (pick: (x: SalesWish) => string) => [...new Set(all.map(pick).filter(Boolean))].sort();
   const q = text.trim().toLowerCase();
   const shown = all.filter((x) => (!country || x.country === country) && (!platform || x.platform === platform)
@@ -576,17 +576,17 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
     ["People", String(all.length)],
     ["Said a price", String(all.filter((x) => x.price).length)],
     ["Sources", String(uniq((x) => x.platform).length)],
-    ["Next e-mail", `${Math.min(waiting, data.wishMail)} of ${data.wishMail}`],
+    ["Last e-mail", mail.last ? formatWhen(mail.last) : "Not yet"],
   ];
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-slate-400">People in the US, UK, Europe and India who wrote that they would pay for a product. A separate e-mail goes to the team each time {data.wishMail} new people are collected.</p>
+        <p className="max-w-2xl text-sm text-slate-400">People in the US, UK, Europe and India who wrote that they would pay for a product. Searching and e-mail are automatic: the team gets one every hour, with at least {data.wishMail} people once that many are collected.</p>
         <span className="flex gap-2">
           {data.isAdmin && (
-            <button className={BTN2} disabled={!data.mailReady || waiting === 0} title={data.mailTo.join(", ")}
-              onClick={() => window.confirm(`E-mail ${Math.min(waiting, 25)} entries to ${data.mailTo.length} people?`) && run(() => api.salesWishEmail(), "Demand e-mail sent.")}>
-              <Mail size={15} aria-hidden /> E-mail {Math.min(waiting, 25)} now
+            <button className={BTN2} disabled={!data.mailReady || all.length === 0} title={data.mailTo.join(", ")}
+              onClick={() => window.confirm(`E-mail the latest entries to ${data.mailTo.length} people now?`) && run(() => api.salesWishEmail(), "Demand e-mail sent.")}>
+              <Mail size={15} aria-hidden /> E-mail now
             </button>
           )}
           <button className={BTN} disabled={running} onClick={() => run(() => api.salesWishSearch(), "Search started. It takes several minutes.")}>
@@ -609,6 +609,9 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
             : <span>Last search {formatWhen(job.started)}: <strong>{job.found}</strong> new. {job.summary} {job.mail}</span>}
         </div>
       )}
+      {!data.auto.on || !data.auto.email ? <p className="rounded-md bg-amber-950 px-3 py-2 text-sm text-amber-300">The hourly e-mail is off: switch on the automatic search and its e-mail on “Find customers”.</p>
+        : !data.mailReady ? <p className="rounded-md bg-amber-950 px-3 py-2 text-sm text-amber-300">E-mail is not ready: it needs the radar mailbox and at least one recipient.</p>
+        : mail.note ? <p className="text-xs text-slate-500">{mail.note}</p> : null}
       {all.length === 0 ? (
         <Blank icon={Lightbulb} title="Nothing collected yet" text="Press “Find demand now”, or wait for the automatic search." />
       ) : (

@@ -66,7 +66,7 @@ def _admin_only(session: Session, settings: Settings) -> None:
 def overview(request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, Any]:
     svc = _svc(request)
     return {
-        "products": svc.products(), "leads": svc.leads(), "wishes": svc.wishes(), "wishMail": WISH_MAIL, "jobs": svc.job_list(), "stages": list(STAGES), "countries": list(COUNTRIES),
+        "products": svc.products(), "leads": svc.leads(), "wishes": svc.wishes(), "wishMail": WISH_MAIL, "wishMailState": svc.wish_mail_state(), "jobs": svc.job_list(), "stages": list(STAGES), "countries": list(COUNTRIES),
         "auto": svc.auto(), "mailTo": svc.recipients(), "mailReady": svc.mail_ready(), "isAdmin": is_admin(session, settings),
     }
 
@@ -100,9 +100,9 @@ async def test_mail(
 
 @router.post("/wishes/search", status_code=202, dependencies=[Depends(require_same_origin), Depends(rate_limit_dependency(_search_limiter, "sales-wishes"))])
 async def search_wishes(request: Request) -> dict[str, str]:
-    """Looks for people who would pay for a product. Never e-mails by itself from here: an admin uses the button."""
+    """Looks for people who would pay for a product. The e-mail leaves on its own hourly timer."""
     try:
-        return {"id": _svc(request).start_wish_search(False)}
+        return {"id": _svc(request).start_wish_search()}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -113,7 +113,7 @@ async def email_wishes(
 ) -> dict[str, int]:
     _admin_only(session, settings)
     try:
-        count, people = await _svc(request).email_wishes()
+        count, people, _ = await _svc(request).email_wishes()
         return {"entries": count, "sentTo": people}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -118,22 +118,28 @@ def test_the_test_mail_goes_to_one_address_and_marks_nothing(tmp_path):
     assert subject.startswith("TEST") and to == ["me@example.com"] and "not a real person" in body and svc.leads() == []
 
 
-def test_demand_is_e_mailed_separately_only_when_ten_people_are_waiting(tmp_path):
+def test_demand_mail_leaves_by_itself_every_hour_with_at_least_ten(tmp_path):
     def wish(n, **more):
         return {"name": f"user{n}", "platform": "reddit", "url": f"https://reddit.com/r/x/comments/{n}/", "wanted": "A tool", "price": "$5 a month", **more}
 
-    claude, mail = Claude({"wishes": [wish(n) for n in range(9)] + [wish(20, name="user1"), wish(21, url="")]}), Mail()
+    claude, mail = Claude({"wishes": [wish(n) for n in range(12)] + [wish(20, name="user1"), wish(21, url="")]}), Mail()
     svc = SalesService(claude, "", FileStore(tmp_path), mail)
+    start = datetime(2027, 1, 1, 9, 0, tzinfo=timezone.utc)
+
+    async def search_and_mail(minutes):
+        svc.start_wish_search()
+        await asyncio.gather(*svc.tasks)
+        return await svc.mail_step(start + timedelta(minutes=minutes))
 
     async def go():
-        jid = svc.start_wish_search(True)
-        await asyncio.gather(*svc.tasks)
-        return svc.jobs[jid]
+        assert await search_and_mail(0) and "12 people" in mail.sent[0][0] and "12 new" in mail.sent[0][0]
+        claude.answer = {"wishes": [wish(30, price="")]}
+        assert not await search_and_mail(59)  # not an hour yet
+        assert await svc.mail_step(start + timedelta(minutes=60))
+        subject, body, to = mail.sent[1]
+        assert "10 people" in subject and "1 new" in subject and "not said" in body and to == ["team@example.com"]
+        svc.set_auto(True, 30, False)
+        assert not await svc.mail_step(start + timedelta(hours=5))
 
-    first = asyncio.run(go())
-    assert first["found"] == 9 and mail.sent == [] and "9 of 10" in first["mail"]
-    claude.answer = {"wishes": [wish(30, price="")]}
     asyncio.run(go())
-    subject, body, _ = mail.sent[0]
-    assert "10 people" in subject and "$5 a month" in body and "not said" in body
     assert all(x["emailed_at"] for x in svc.wishes())

@@ -217,7 +217,7 @@ export interface SalesJob {
   kind: "leads" | "wishes"; auto: boolean; id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
   demand: { idea: string; who: string; example_url: string }[]; error: string; mail: string; started: string;
 }
-export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean; auto: SalesAuto; wishes: SalesWish[]; wishMail: number }
+export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean; auto: SalesAuto; wishes: SalesWish[]; wishMail: number; wishMailState: { last: string; note: string } }
 
 // ---- GIT SHIELD: every GitHub repository the monitoring token can reach. Nothing is shown until the owner allows it.
 export type GsAccess = "owner" | "approved" | "pending" | "denied" | "none";
