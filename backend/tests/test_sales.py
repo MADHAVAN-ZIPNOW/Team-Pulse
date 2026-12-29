@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -15,7 +16,7 @@ class Claude:
     def __init__(self, answer):
         self.answer = answer
 
-    async def run_custom(self, prompt, options, timeout=0):
+    async def run_custom(self, prompt, options, timeout=0, sem=None):
         return json.dumps(self.answer)
 
 
@@ -84,3 +85,25 @@ def test_chat_reads_sales_only_for_sales_questions():
 
 def test_mail_with_no_page_link_has_none():
     assert "Open Sales" not in render_mail(clean_leads([LEAD], set(), DEFAULT_PRODUCTS))
+
+
+def test_it_searches_by_itself_every_30_minutes_and_never_adds_a_removed_lead_again(tmp_path):
+    svc = SalesService(Claude({"leads": [LEAD]}), "", FileStore(tmp_path), Mail())
+    start = datetime(2027, 1, 1, 9, 0, tzinfo=timezone.utc)
+
+    async def step(minutes):
+        jid = svc.auto_step(start + timedelta(minutes=minutes))
+        await asyncio.gather(*svc.tasks)
+        return svc.jobs.get(jid)
+
+    async def go():
+        first = await step(0)
+        assert first["auto"] and first["title"] == "Happy Pages" and first["found"] == 1
+        assert await step(29) is None
+        svc.delete_lead(svc.leads()[0]["id"])
+        second = await step(30)
+        assert second["title"] == "Dhisai" and second["found"] == 0 and len(svc.mailer.sent) == 1
+        svc.set_auto(False, 30, True)
+        assert await step(90) is None
+
+    asyncio.run(go())

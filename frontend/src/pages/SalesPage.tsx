@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type SalesLead, type SalesOverview, type SalesProduct } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
+import { formatWhen } from "../lib/time";
 import { Card, Empty, ErrorState, Spinner } from "../components/common";
 
 type Tab = "find" | "products" | "leads" | "stage" | "next" | "ask";
@@ -89,7 +90,30 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
   const running = data.jobs.filter((j) => j.status === "running").length;
   return (
     <div className="space-y-4">
-      <Card title="Find people who are ready to buy">
+      <Card title="Automatic search">
+        <div className="flex flex-wrap items-center gap-3 text-sm text-slate-300">
+          <label className="flex items-center gap-1.5 font-semibold">
+            <input type="checkbox" checked={data.auto.on} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, on: e.target.checked }))} />
+            Search by itself
+          </label>
+          <label className="flex items-center gap-1.5">
+            every
+            <select value={data.auto.minutes} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, minutes: Number(e.target.value) }))} className={INPUT}>
+              {[[30, "30 minutes"], [60, "1 hour"], [180, "3 hours"], [360, "6 hours"], [720, "12 hours"], [1440, "day"]].map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5" title={data.mailTo.join(", ")}>
+            <input type="checkbox" checked={data.auto.email} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, email: e.target.checked }))} />
+            E-mail new people to the team
+          </label>
+        </div>
+        <p className="mt-2 text-[13px] text-slate-400">
+          {data.auto.on ? "Each time it takes the next product, then one search over all of them. It uses the Claude limit every time." : "Off: searches start only when you press the button below."}
+          {data.auto.last ? ` Last started ${formatWhen(data.auto.last)}.` : ""}
+          {data.auto.email && !data.mailReady ? " E-mail is not ready, so new people are only saved here." : ""}
+        </p>
+      </Card>
+      <Card title="Search now">
         <p className="text-[13px] text-slate-400">Claude searches public posts and comments (Reddit, X, LinkedIn, Quora, forums and more) for people asking for what we sell.</p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <select aria-label="Product" value={product} onChange={(e) => setProduct(e.target.value)} className={INPUT}>
@@ -116,7 +140,7 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
         </div>
       </Card>
       {data.jobs.map((j) => (
-        <Card key={j.id} title={`${j.title} · ${j.countries.join(", ")}`}>
+        <Card key={j.id} title={`${j.auto ? "Automatic · " : ""}${j.title} · ${j.countries.join(", ")}`}>
           {j.status === "running" && <Spinner label="Claude is searching. You can leave this page; the results are saved." />}
           {j.status === "error" && <ErrorState message={j.error} />}
           {j.status === "done" && (
@@ -273,8 +297,8 @@ export function SalesPage({ onOpenChat }: { onOpenChat: () => void }) {
   const running = data?.jobs.some((j) => j.status === "running") ?? false;
 
   useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => { api.sales().then(setData).catch(() => {}); }, 5000);
+    // quickly while a search runs, else now and then so automatic results appear by themselves
+    const t = setInterval(() => { api.sales().then(setData).catch(() => {}); }, running ? 5000 : 60000);
     return () => clearInterval(t);
   }, [running]);
 

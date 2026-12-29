@@ -43,6 +43,12 @@ class EmailBody(BaseModel):
     lead_ids: list[str] = Field(min_length=1, max_length=50)
 
 
+class AutoBody(BaseModel):
+    on: bool
+    minutes: int
+    email: bool
+
+
 def _svc(request: Request) -> SalesService:
     svc = getattr(request.app.state, "sales", None)
     if svc is None:
@@ -61,7 +67,7 @@ def overview(request: Request, session: Annotated[Session, Depends(get_current_s
     svc = _svc(request)
     return {
         "products": svc.products(), "leads": svc.leads(), "jobs": svc.job_list(), "stages": list(STAGES), "countries": list(COUNTRIES),
-        "mailTo": svc.recipients(), "mailReady": svc.mail_ready(), "isAdmin": is_admin(session, settings),
+        "auto": svc.auto(), "mailTo": svc.recipients(), "mailReady": svc.mail_ready(), "isAdmin": is_admin(session, settings),
     }
 
 
@@ -74,6 +80,19 @@ async def search(
         _admin_only(session, settings)
     try:
         return {"id": _svc(request).start_search(body.product_id, body.countries, body.note, body.email)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/auto", dependencies=[Depends(require_same_origin)])
+def set_auto(
+    request: Request, body: AutoBody, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]
+) -> dict[str, Any]:
+    """Admin only: the automatic search on or off, how often, and whether it e-mails the team."""
+    if not is_admin(session, settings):
+        raise HTTPException(status_code=403, detail="Only an admin can change the automatic search.")
+    try:
+        return _svc(request).set_auto(body.on, body.minutes, body.email)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

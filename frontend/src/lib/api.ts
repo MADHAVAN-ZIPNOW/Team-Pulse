@@ -208,11 +208,12 @@ export interface SalesLead {
   product: string; intent: "high" | "medium" | "low"; why_fit: string; suggested_reply: string; stage: string; owner: string; next_step: string; due: string; notes: string;
   found_at: string; emailed_at: string;
 }
+export interface SalesAuto { on: boolean; email: boolean; minutes: number; last: string }
 export interface SalesJob {
-  id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
+  auto: boolean; id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
   demand: { idea: string; who: string; example_url: string }[]; error: string; mail: string; started: string;
 }
-export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean }
+export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean; auto: SalesAuto }
 
 // ---- GIT SHIELD: every GitHub repository the monitoring token can reach. Nothing is shown until the owner allows it.
 export type GsAccess = "owner" | "approved" | "pending" | "denied" | "none";
@@ -309,6 +310,8 @@ export const api = {
   sales: () => request<SalesOverview>("/api/sales"),
   salesSearch: (body: { product_id: string; countries: string[]; note: string; email: boolean }) =>
     request<{ id: string }>("/api/sales/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  salesAutoSave: (body: { on: boolean; minutes: number; email: boolean }) =>
+    request<SalesAuto>("/api/sales/auto", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   salesProductSave: (id: string, body: { name: string; description: string; audience: string }) =>
     request<SalesProduct>(id ? `/api/sales/products/${encodeURIComponent(id)}` : "/api/sales/products", { method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   salesProductDelete: (id: string) => request<void>(`/api/sales/products/${encodeURIComponent(id)}`, { method: "DELETE" }),

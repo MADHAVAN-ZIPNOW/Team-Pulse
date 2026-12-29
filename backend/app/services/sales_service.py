@@ -3,14 +3,18 @@
 Claude searches the web (the same way the Problem Radar does), so only what a search engine or an open page shows can be found. Nothing is
 scraped from behind a login, no private contact details are collected, and nothing is ever sent to a lead: the e-mail goes only to the team
 (the Problem Radar's recipient list). A lead without a real link to what the person wrote is dropped.
+
+It also searches by itself (every 30 minutes unless an admin changes it), taking the products in turn, and e-mails the new people it finds.
 """
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import re
 import tempfile
+import threading
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -32,6 +36,8 @@ COUNTRIES = ("United States", "United Kingdom", "India")
 MAX_PRODUCTS = 30
 MAX_LEADS = 500
 MAX_RUNNING = 2
+MAX_SEEN = 5000
+AUTO_MINUTES = (30, 60, 180, 360, 720, 1440)
 WEB_TOOLS = ["WebFetch", "WebSearch"]
 
 DEFAULT_PRODUCTS = [
@@ -49,7 +55,8 @@ DEFAULT_PRODUCTS = [
     },
     {
         "id": "meeting-agent", "name": "Meeting Agent",
-        "description": "Listens to a team meeting, writes down what was said and decided, and creates the work items in Azure DevOps.",
+        "description": "Takes your Microsoft Teams meeting recording or transcript, turns the speech into text, writes the summary, creates the "
+                       "Azure DevOps work items and keeps a meeting log in Excel. Can process finished meetings by itself.",
         "audience": "Software teams, project managers and agencies, especially teams on Microsoft Teams and Azure DevOps",
     },
 ]
@@ -165,6 +172,15 @@ def render_mail(leads: list[dict[str, Any]], page_url: str = "") -> str:
     )
 
 
+def _locked(fn: Any) -> Any:
+    @functools.wraps(fn)
+    def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._write:
+            return fn(self, *args, **kwargs)
+
+    return run
+
+
 class SalesService:
     def __init__(
         self, claude: ClaudeCodeService, model: str, store: FileStore | PgStore, mailer: Any = None, control: RadarControl | None = None, page_url: str = "",
@@ -172,6 +188,8 @@ class SalesService:
         self.claude, self.model, self.store, self.mailer, self.control, self.page_url = claude, model, store, mailer, control, page_url
         self.jobs: dict[str, dict[str, Any]] = {}  # searches: kept in memory only
         self.tasks: set[asyncio.Task[Any]] = set()
+        self._write = threading.RLock()  # the page and a finishing search must not overwrite each other's changes
+        self._searching = asyncio.Semaphore(MAX_RUNNING)  # searches take minutes: they never use up the chat's own Claude slots
 
     # ---- saved lists -----------------------------------------------------------------------------
     def _list(self, key: str) -> list[dict[str, Any]] | None:
@@ -185,6 +203,7 @@ class SalesService:
     def leads(self) -> list[dict[str, Any]]:
         return self._list("leads") or []
 
+    @_locked
     def save_product(self, pid: str, name: str, description: str, audience: str) -> dict[str, Any]:
         items = self.products()
         name, description, audience = _text(name, 80), _text(description, 1500), _text(audience, 400)
@@ -205,6 +224,7 @@ class SalesService:
         self.store.put("products", {"items": items})
         return found
 
+    @_locked
     def delete_product(self, pid: str) -> bool:
         items = self.products()
         keep = [p for p in items if p["id"] != pid]
@@ -213,6 +233,7 @@ class SalesService:
         self.store.put("products", {"items": keep})
         return True
 
+    @_locked
     def update_lead(self, lead_id: str, changes: dict[str, str]) -> dict[str, Any]:
         items = self.leads()
         lead = next((x for x in items if x["id"] == lead_id), None)
@@ -232,6 +253,7 @@ class SalesService:
         self.store.put("leads", {"items": items})
         return lead
 
+    @_locked
     def delete_lead(self, lead_id: str) -> bool:
         items = self.leads()
         keep = [x for x in items if x["id"] != lead_id]
@@ -257,19 +279,77 @@ class SalesService:
             raise ValueError("E-mail is not ready: the server needs a mailbox, and the Problem Radar needs at least one recipient.")
         to = self.recipients()
         await self.mailer.send_message(f"Sales · {len(picked)} to look at · {date.today().isoformat()}", render_mail(picked, self.page_url), to)
-        items = self.leads()  # read again: somebody may have changed a lead while the mail was going out
-        for x in items:
-            if x["id"] in wanted:
-                x["emailed_at"] = _now()
-        self.store.put("leads", {"items": items})
+        with self._write:
+            items = self.leads()  # read again: somebody may have changed a lead while the mail was going out
+            for x in items:
+                if x["id"] in wanted:
+                    x["emailed_at"] = _now()
+            self.store.put("leads", {"items": items})
         return len(to)
 
+    # ---- by itself -------------------------------------------------------------------------------
+    def auto(self) -> dict[str, Any]:
+        saved = self.store.get("auto") or {}
+        minutes = saved.get("minutes")
+        return {"on": bool(saved.get("on", True)), "email": bool(saved.get("email", True)), "minutes": minutes if minutes in AUTO_MINUTES else AUTO_MINUTES[0],
+                "last": str(saved.get("last") or ""), "turn": int(saved.get("turn") or 0)}
+
+    @_locked
+    def set_auto(self, on: bool, minutes: int, email: bool) -> dict[str, Any]:
+        if minutes not in AUTO_MINUTES:
+            raise ValueError("Choose one of the times in the list.")
+        state = {**self.auto(), "on": on, "minutes": minutes, "email": email}
+        self.store.put("auto", state)
+        return state
+
+    def auto_step(self, now: datetime | None = None) -> str | None:
+        """Starts the next automatic search when it is due: the products in turn, then one search over all of them. Returns its id."""
+        state, now = self.auto(), now or datetime.now(timezone.utc)
+        if not state["on"] or any(j["status"] == "running" for j in self.jobs.values()):
+            return None
+        if state["last"] and now - datetime.strptime(state["last"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) < timedelta(minutes=state["minutes"]):
+            return None
+        turns = [p["id"] for p in self.products()]
+        if not turns:
+            return None
+        turns.append("")
+        with self._write:
+            self.store.put("auto", {**self.auto(), "last": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "turn": state["turn"] + 1})
+        return self.start_search(turns[state["turn"] % len(turns)], [], "", state["email"], by_itself=True)
+
+    async def run_forever(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                self.auto_step()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a sleeping database: try again in a minute
+                logger.warning("Automatic sales search could not start (%s)", type(exc).__name__)
+
     # ---- searching -------------------------------------------------------------------------------
+    def _seen(self) -> list[str]:
+        """Posts found before, removed leads included, so nobody is added or e-mailed twice."""
+        return list((self.store.get("seen") or {}).get("items") or [])
+
+    @_locked
+    def _add(self, raw: Any, products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        old, seen = self.leads(), self._seen()
+        new = clean_leads(raw, {_same(u) for u in seen} | {_same(x["url"]) for x in old}, products)
+        if new:  # newest first; when full, the oldest untouched ones go and anything being worked on stays
+            items = new + old
+            spare = len(items) - MAX_LEADS
+            for x in [x for x in reversed(items) if x["stage"] in ("New", "Lost")][: max(0, spare)]:
+                items.remove(x)
+            self.store.put("leads", {"items": items})
+            self.store.put("seen", {"items": (seen + [x["url"] for x in new])[-MAX_SEEN:]})
+        return new
+
     def job_list(self) -> list[dict[str, Any]]:
-        keys = ("id", "status", "title", "countries", "found", "summary", "demand", "error", "mail", "started")
+        keys = ("id", "status", "auto", "title", "countries", "found", "summary", "demand", "error", "mail", "started")
         return [{k: j[k] for k in keys} for j in sorted(self.jobs.values(), key=lambda j: j["started"], reverse=True)]
 
-    def start_search(self, product_id: str, countries: list[str], note: str, send_mail: bool) -> str:
+    def start_search(self, product_id: str, countries: list[str], note: str, send_mail: bool, by_itself: bool = False) -> str:
         products = self.products()
         product = next((p for p in products if p["id"] == product_id), None)
         if product_id and product is None:
@@ -279,7 +359,7 @@ class SalesService:
             raise ValueError("Two searches are already running. Wait for one to finish.")
         jid = uuid.uuid4().hex[:12]
         self.jobs[jid] = {
-            "id": jid, "status": "running", "title": product["name"] if product else "All products and new demand", "countries": chosen,
+            "id": jid, "status": "running", "auto": by_itself, "title": product["name"] if product else "All products and new demand", "countries": chosen,
             "found": 0, "summary": "", "demand": [], "error": "", "mail": "", "started": _now(),
         }
         for old in sorted(self.jobs, key=lambda k: self.jobs[k]["started"])[: max(0, len(self.jobs) - 10)]:
@@ -314,21 +394,17 @@ class SalesService:
         job = self.jobs[jid]
         try:
             prompt = PROMPT.format(today=date.today().isoformat(), task=self._task_text(product, products), countries=", ".join(countries), note=note or "(none)")
-            answer = await self.claude.run_custom(prompt, self._options(), timeout=1200)
+            have = self._seen()[-60:]
+            if have:
+                prompt += "\n\nWE ALREADY HAVE THESE POSTS. Find other people, not these:\n" + "\n".join(have)
+            answer = await self.claude.run_custom(prompt, self._options(), timeout=1200, sem=self._searching)
             try:
                 data = json.loads(answer[answer.find("{"): answer.rfind("}") + 1])
                 if not isinstance(data, dict):
                     raise ValueError
             except ValueError as exc:
                 raise ClaudeCodeError("Claude's answer could not be read. Try the search again.") from exc
-            old = self.leads()
-            new = clean_leads(data.get("leads"), {_same(x["url"]) for x in old}, products)
-            if new:  # newest first; when full, the oldest untouched ones go and anything being worked on stays
-                items = new + old
-                spare = len(items) - MAX_LEADS
-                for x in [x for x in reversed(items) if x["stage"] in ("New", "Lost")][: max(0, spare)]:
-                    items.remove(x)
-                self.store.put("leads", {"items": items})
+            new = self._add(data.get("leads"), products)
             demand = [{"idea": _text(d.get("idea"), 200), "who": _text(d.get("who"), 200), "example_url": post_url(d.get("example_url"))}
                       for d in (data.get("demand") or []) if isinstance(d, dict) and d.get("idea")][:8]
             job.update(found=len(new), summary=_text(data.get("summary"), 500), demand=demand)

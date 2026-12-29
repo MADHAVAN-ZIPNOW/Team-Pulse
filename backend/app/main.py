@@ -208,6 +208,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         sales_mailer, app.state.radar.control if app.state.radar else None,
         settings.radar_page_url.split("#")[0] + "#/sales" if settings.radar_page_url else "",
     )
+    sales_task = asyncio.create_task(app.state.sales.run_forever()) if os.getenv("SALES_AUTO", "1").strip() != "0" else None
     app.state.gitshield = None
     gitshield_task: asyncio.Task[None] | None = None
     if settings.gitshield_enabled and settings.git_token:  # GIT SHIELD: watches every GitHub repository the GIT_TOKEN can reach
@@ -233,6 +234,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             usage_task.cancel()
         if radar_task:
             radar_task.cancel()
+        if sales_task:
+            sales_task.cancel()
         if whisper_task:
             whisper_task.cancel()
         if app.state.meetings is not None:
