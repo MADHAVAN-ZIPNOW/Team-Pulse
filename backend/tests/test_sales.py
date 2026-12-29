@@ -144,3 +144,9 @@ def test_demand_mail_leaves_by_itself_every_hour_and_never_repeats(tmp_path):
         assert not await svc.mail_step(start + timedelta(hours=9))
 
     asyncio.run(go())
+
+
+def test_hacker_news_cannot_crowd_out_the_other_sites():
+    hn = [{**LEAD, "url": f"https://news.ycombinator.com/item?id={n}"} for n in range(5)]
+    got = clean_leads([*hn, LEAD], set(), DEFAULT_PRODUCTS)
+    assert [x["url"] for x in got] == [hn[0]["url"], hn[1]["url"], LEAD["url"]]

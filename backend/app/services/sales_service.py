@@ -41,6 +41,7 @@ AUTO_MINUTES = (30, 60, 180, 360, 720, 1440)
 WISH_TURN = "wishes"  # in the automatic rotation: every other search is for product demand
 WISH_MAIL_EVERY = timedelta(hours=1)
 WISH_MAIL_MAX = 25
+HN_MAX = 2  # Hacker News is the one site that is always readable, so without a limit it crowds out everything else
 WISH_COUNTRIES = ("United States", "United Kingdom", "Europe", "India")
 # Each demand search looks in one group of places, in turn, so it is not always the same few sites.
 WISH_SOURCES = (
@@ -57,7 +58,7 @@ Typical words: "I would pay for", "take my money", "I'd subscribe", "willing to 
 WHERE (countries): {countries}.
 LOOK IN THESE PLACES THIS TIME: {sources}.
 - Many sites cannot be opened: use WebSearch and report only what a result shows.
-- Hacker News: WebFetch https://hn.algolia.com/api/v1/search_by_date?query=%22would%20pay%22&tags=comment
+- SPREAD THE SEARCH over many sites. At most 2 results may come from Hacker News, however easy it is to read.
 - Software requests: WebFetch https://api.stackexchange.com/2.3/questions?order=desc&sort=creation&site=softwarerecs&filter=withbody
 
 RULES
@@ -115,7 +116,7 @@ YouTube comments, Stack Exchange, and any other public community. Search words p
 "recommend a", "is there a software", "willing to pay for", "alternative to", "frustrated with".
 - Reddit and X pages usually cannot be opened: use WebSearch (for example site:reddit.com "looking for" ...) and report only what the result shows.
 - LinkedIn: use only what a public search result shows.
-- Hacker News: WebFetch https://hn.algolia.com/api/v1/search_by_date?query=<words>&tags=comment
+- SPREAD THE SEARCH over many sites. At most 2 results may come from Hacker News, however easy it is to read; search the other sites first.
 
 RULES
 - Never invent a person, post, quote, date or link. Every lead needs the URL of the post or comment itself.
@@ -160,6 +161,18 @@ def _same(url: str) -> str:
     return f"{p.netloc.lower().removeprefix('www.')}{p.path.rstrip('/').lower()}?{p.query}"
 
 
+def _spread(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keeps at most HN_MAX Hacker News results from one search."""
+    kept, hn = [], 0
+    for x in items:
+        if urlparse(x["url"]).netloc.lower() == "news.ycombinator.com":
+            hn += 1
+            if hn > HN_MAX:
+                continue
+        kept.append(x)
+    return kept
+
+
 def clean_leads(raw: Any, known: set[str], products: list[dict[str, str]]) -> list[dict[str, Any]]:
     names = {p["name"].lower(): p["name"] for p in products}
     seen, out = set(known), []
@@ -181,7 +194,7 @@ def clean_leads(raw: Any, known: set[str], products: list[dict[str, str]]) -> li
             "why_fit": _text(x.get("why_fit"), 300), "suggested_reply": _text(x.get("suggested_reply"), 600),
             "stage": "New", "owner": "", "next_step": "", "due": "", "notes": "", "found_at": _now(), "emailed_at": "",
         })
-    return out
+    return _spread(out)
 
 
 def _person(x: dict[str, Any]) -> str:
@@ -209,7 +222,7 @@ def clean_wishes(raw: Any, seen_urls: set[str], people: set[str]) -> list[dict[s
         if _person(wish):
             known.add(_person(wish))
         out.append(wish)
-    return out
+    return _spread(out)
 
 
 def render_wish_mail(wishes: list[dict[str, Any]], page_url: str = "") -> str:
