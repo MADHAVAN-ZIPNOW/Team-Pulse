@@ -581,11 +581,11 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-slate-400">People in the US, UK, Europe and India who wrote that they would pay for a product. Searching and e-mail are automatic: the team gets one every hour, with at least {data.wishMail} people once that many are collected.</p>
+        <p className="max-w-2xl text-sm text-slate-400">People in the US, UK, Europe and India who wrote that they would pay for a product. Searching and e-mail are automatic: every hour the team gets only the new ones. Nothing new, no e-mail.</p>
         <span className="flex gap-2">
           {data.isAdmin && (
-            <button className={BTN2} disabled={!data.mailReady || all.length === 0} title={data.mailTo.join(", ")}
-              onClick={() => window.confirm(`E-mail the latest entries to ${data.mailTo.length} people now?`) && run(() => api.salesWishEmail(), "Demand e-mail sent.")}>
+            <button className={BTN2} disabled={!data.mailReady || all.every((x) => !!x.emailed_at)} title={data.mailTo.join(", ")}
+              onClick={() => window.confirm(`E-mail the new entries to ${data.mailTo.length} people now?`) && run(() => api.salesWishEmail(), "Demand e-mail sent.")}>
               <Mail size={15} aria-hidden /> E-mail now
             </button>
           )}

@@ -39,7 +39,6 @@ MAX_RUNNING = 2
 MAX_SEEN = 5000
 AUTO_MINUTES = (30, 60, 180, 360, 720, 1440)
 WISH_TURN = "wishes"  # in the automatic rotation: every other search is for product demand
-WISH_MAIL = 10  # each demand e-mail shows at least this many people: earlier ones fill it up when fewer are new
 WISH_MAIL_EVERY = timedelta(hours=1)
 WISH_MAIL_MAX = 25
 WISH_COUNTRIES = ("United States", "United Kingdom", "Europe", "India")
@@ -217,7 +216,7 @@ def render_wish_mail(wishes: list[dict[str, Any]], page_url: str = "") -> str:
     cell = "padding:10px 8px;border-bottom:1px solid #eaecf0;vertical-align:top;font-size:13px;line-height:1.5;color:#1d2939"
     rows = "".join(
         f'<tr><td style="{cell};color:#667085">{n}</td>'
-        f'<td style="{cell}">' + ("" if x.get("emailed_at") else '<b style="color:#067647">NEW</b> ') + f'<b>{_e(x["name"])}</b><br><span style="color:#667085">{_e(x.get("country") or "country not said")}</span></td>'
+        f'<td style="{cell}">' + f'<b>{_e(x["name"])}</b><br><span style="color:#667085">{_e(x.get("country") or "country not said")}</span></td>'
         f'<td style="{cell}">{_e(x["wanted"])}' + (f'<div style="color:#667085;font-style:italic">“{_e(x["quote"])}”</div>' if x.get("quote") else "") + "</td>"
         f'<td style="{cell}">{_e(x.get("subscription") or "not said")}</td><td style="{cell}"><b>{_e(x.get("price") or "not said")}</b></td>'
         f'<td style="{cell}"><a href="{_e(x["url"])}">{_e(x["platform"])} ↗</a></td></tr>'
@@ -406,27 +405,24 @@ class SalesService:
         self.store.put("wishes", {"items": keep})
         return True
 
-    async def email_wishes(self) -> tuple[int, int, int]:
-        """E-mails the team: the new entries, topped up with earlier ones to at least WISH_MAIL. Returns (entries, people who got it, new ones)."""
-        everyone = self.wishes()  # newest first
-        new = [x for x in reversed(everyone) if not x["emailed_at"]][:WISH_MAIL_MAX]
-        earlier = [x for x in everyone if x["emailed_at"]][: max(0, WISH_MAIL - len(new))]
-        picked = new + earlier
+    async def email_wishes(self) -> tuple[int, int]:
+        """E-mails the team the entries not sent before; nothing is ever sent twice. Returns (entries, people who got it)."""
+        picked = [x for x in reversed(self.wishes()) if not x["emailed_at"]][:WISH_MAIL_MAX]  # oldest first
         if not picked:
-            raise ValueError("Nothing has been collected yet.")
+            raise ValueError("There is nothing new to e-mail.")
         if not self.mail_ready():
             raise ValueError("E-mail is not ready: the server needs a mailbox, and the Problem Radar needs at least one recipient.")
         to = self.recipients()
-        subject = f"Product demand · {len(picked)} people would pay · {len(new)} new · {date.today().isoformat()}"
+        subject = f"Product demand · {len(picked)} new · {date.today().isoformat()}"
         await self.mailer.send_message(subject, render_wish_mail(picked, self.page_url), to)
-        sent = {x["id"] for x in new}
+        sent = {x["id"] for x in picked}
         with self._write:
             items = self.wishes()
             for x in items:
                 if x["id"] in sent:
                     x["emailed_at"] = _now()
             self.store.put("wishes", {"items": items})
-        return len(picked), len(to), len(new)
+        return len(picked), len(to)
 
     def wish_mail_state(self) -> dict[str, str]:
         saved = self.store.get("wish_mail") or {}
@@ -435,7 +431,7 @@ class SalesService:
     async def mail_step(self, now: datetime | None = None) -> bool:
         """The hourly demand e-mail: sent by itself while the automatic search and its e-mail are on."""
         state, now = self.auto(), now or datetime.now(timezone.utc)
-        if not (state["on"] and state["email"] and self.mail_ready() and self.wishes()):
+        if not (state["on"] and state["email"] and self.mail_ready() and any(not x["emailed_at"] for x in self.wishes())):
             return False
         if any(j["kind"] == "wishes" and j["status"] == "running" for j in self.jobs.values()):
             return False  # wait for the fresh results
@@ -445,8 +441,8 @@ class SalesService:
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         self.store.put("wish_mail", {"last": stamp, "note": ""})  # saved first: a failing mailbox is tried again next hour, not every minute
         try:
-            count, people, new = await self.email_wishes()
-            note, ok = f"E-mailed {count} entries ({new} new) to {people} people.", True
+            count, people = await self.email_wishes()
+            note, ok = f"E-mailed {count} new entries to {people} people.", True
         except Exception as exc:  # noqa: BLE001
             note, ok = f"Not e-mailed: {str(exc)[:250]}", False
             logger.warning("Demand e-mail failed: %s", exc)

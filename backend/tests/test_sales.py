@@ -118,11 +118,11 @@ def test_the_test_mail_goes_to_one_address_and_marks_nothing(tmp_path):
     assert subject.startswith("TEST") and to == ["me@example.com"] and "not a real person" in body and svc.leads() == []
 
 
-def test_demand_mail_leaves_by_itself_every_hour_with_at_least_ten(tmp_path):
+def test_demand_mail_leaves_by_itself_every_hour_and_never_repeats(tmp_path):
     def wish(n, **more):
-        return {"name": f"user{n}", "platform": "reddit", "url": f"https://reddit.com/r/x/comments/{n}/", "wanted": "A tool", "price": "$5 a month", **more}
+        return {"name": f"user{n}", "platform": "reddit", "url": f"https://reddit.com/r/x/comments/{n}/", "wanted": f"Tool number {n}.", **more}
 
-    claude, mail = Claude({"wishes": [wish(n) for n in range(12)] + [wish(20, name="user1"), wish(21, url="")]}), Mail()
+    claude, mail = Claude({"wishes": [wish(1, price="$5 a month"), wish(2), wish(3, name="user1"), wish(4, url="")]}), Mail()
     svc = SalesService(claude, "", FileStore(tmp_path), mail)
     start = datetime(2027, 1, 1, 9, 0, tzinfo=timezone.utc)
 
@@ -132,14 +132,15 @@ def test_demand_mail_leaves_by_itself_every_hour_with_at_least_ten(tmp_path):
         return await svc.mail_step(start + timedelta(minutes=minutes))
 
     async def go():
-        assert await search_and_mail(0) and "12 people" in mail.sent[0][0] and "12 new" in mail.sent[0][0]
-        claude.answer = {"wishes": [wish(30, price="")]}
-        assert not await search_and_mail(59)  # not an hour yet
-        assert await svc.mail_step(start + timedelta(minutes=60))
+        assert await search_and_mail(0) and "2 new" in mail.sent[0][0]
+        assert not await svc.mail_step(start + timedelta(hours=3))  # nothing new: nothing is sent
+        claude.answer = {"wishes": [wish(2), wish(30)]}
+        assert await search_and_mail(200)
         subject, body, to = mail.sent[1]
-        assert "10 people" in subject and "1 new" in subject and "not said" in body and to == ["team@example.com"]
+        assert "1 new" in subject and "Tool number 30." in body and "Tool number 1." not in body and to == ["team@example.com"]
+        claude.answer = {"wishes": [wish(31)]}
+        assert not await search_and_mail(230)  # new, but the last e-mail was under an hour ago
         svc.set_auto(True, 30, False)
-        assert not await svc.mail_step(start + timedelta(hours=5))
+        assert not await svc.mail_step(start + timedelta(hours=9))
 
     asyncio.run(go())
-    assert all(x["emailed_at"] for x in svc.wishes())
