@@ -581,7 +581,7 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-slate-400">People in the US, UK, Europe and India who wrote that they would pay for a product. Searching and e-mail are automatic: every hour the team gets only the new ones. Nothing new, no e-mail.</p>
+        <p className="max-w-2xl text-sm text-slate-400">Business owners and others in the US, UK, Europe and India who ask or wish for an app, or say they would pay. Searching and e-mail are automatic: every hour the team gets only the new ones. Nothing new, no e-mail.</p>
         <span className="flex gap-2">
           {data.isAdmin && (
             <button className={BTN2} disabled={!data.mailReady || all.every((x) => !!x.emailed_at)} title={data.mailTo.join(", ")}
