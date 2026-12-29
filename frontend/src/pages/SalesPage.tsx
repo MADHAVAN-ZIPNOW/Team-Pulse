@@ -106,6 +106,11 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
             <input type="checkbox" checked={data.auto.email} disabled={!data.isAdmin} onChange={(e) => run(() => api.salesAutoSave({ ...data.auto, email: e.target.checked }))} />
             E-mail new people to the team
           </label>
+          {data.isAdmin && (
+            <button className={BTN2} title="Sends a test Sales e-mail to your own address only" onClick={() => run(() => api.salesTestMail(), "Test e-mail sent to your address. Check your inbox.")}>
+              Send test e-mail
+            </button>
+          )}
         </div>
         <p className="mt-2 text-[13px] text-slate-400">
           {data.auto.on ? "Each time it takes the next product, then one search over all of them. It uses the Claude limit every time." : "Off: searches start only when you press the button below."}

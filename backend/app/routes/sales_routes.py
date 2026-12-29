@@ -84,6 +84,20 @@ async def search(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.post("/test-mail", dependencies=[Depends(require_same_origin), Depends(rate_limit_dependency(_search_limiter, "sales-test-mail"))])
+async def test_mail(
+    request: Request, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]
+) -> dict[str, str]:
+    """Admin only: a test Sales e-mail to your own sign-in address, nobody else."""
+    _admin_only(session, settings)
+    try:
+        return {"sentTo": await _svc(request).send_test(session.user.email or "")}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - Microsoft's reason (for example Mail.Send not approved) is shown
+        raise HTTPException(status_code=502, detail=str(exc)[:300] or "The test e-mail could not be sent.") from exc
+
+
 @router.put("/auto", dependencies=[Depends(require_same_origin)])
 def set_auto(
     request: Request, body: AutoBody, session: Annotated[Session, Depends(get_current_session)], settings: Annotated[Settings, Depends(get_settings)]

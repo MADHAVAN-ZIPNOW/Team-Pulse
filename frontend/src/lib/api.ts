@@ -310,6 +310,7 @@ export const api = {
   sales: () => request<SalesOverview>("/api/sales"),
   salesSearch: (body: { product_id: string; countries: string[]; note: string; email: boolean }) =>
     request<{ id: string }>("/api/sales/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  salesTestMail: () => request<{ sentTo: string }>("/api/sales/test-mail", { method: "POST" }),
   salesAutoSave: (body: { on: boolean; minutes: number; email: boolean }) =>
     request<SalesAuto>("/api/sales/auto", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   salesProductSave: (id: string, body: { name: string; description: string; audience: string }) =>

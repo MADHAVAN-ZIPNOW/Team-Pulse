@@ -287,6 +287,17 @@ class SalesService:
             self.store.put("leads", {"items": items})
         return len(to)
 
+    async def send_test(self, to: str) -> str:
+        """A TEST e-mail to one address: the newest lead, or a sample that says it is one. Nothing is marked as sent."""
+        if self.mailer is None or not getattr(self.mailer, "sender", True):
+            raise ValueError("E-mail is not set up on this server: it needs RADAR_MAIL_FROM and the Mail.Send permission.")
+        if "@" not in to:
+            raise ValueError("Your sign-in has no e-mail address to send the test to.")
+        sample = {"name": "SAMPLE (not a real person)", "platform": "sample", "intent": "high", "product": "Happy Pages", "url": self.page_url,
+                  "need": "This is a test of the Sales e-mail. No search was done."}
+        await self.mailer.send_message("TEST · Sales e-mail", render_mail(self.leads()[:1] or [sample], self.page_url), [to])
+        return to
+
     # ---- by itself -------------------------------------------------------------------------------
     def auto(self) -> dict[str, Any]:
         saved = self.store.get("auto") or {}

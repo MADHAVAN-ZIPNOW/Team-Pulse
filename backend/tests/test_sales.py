@@ -107,3 +107,11 @@ def test_it_searches_by_itself_every_30_minutes_and_never_adds_a_removed_lead_ag
         assert await step(90) is None
 
     asyncio.run(go())
+
+
+def test_the_test_mail_goes_to_one_address_and_marks_nothing(tmp_path):
+    mail = Mail()
+    svc = SalesService(Claude({}), "", FileStore(tmp_path), mail)
+    assert asyncio.run(svc.send_test("me@example.com")) == "me@example.com"
+    subject, body, to = mail.sent[0]
+    assert subject.startswith("TEST") and to == ["me@example.com"] and "not a real person" in body and svc.leads() == []
