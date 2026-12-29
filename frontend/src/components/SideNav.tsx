@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude" | "vscode" | "teamreview" | "gitshield" | "sessions";
+export type PageId = "assistant" | "trends" | "meetings" | "radar" | "automation" | "micro" | "claude" | "vscode" | "teamreview" | "gitshield" | "sessions" | "sales";
 
 const ICON_PROPS = { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
 
@@ -16,6 +16,10 @@ const ITEMS: { id: PageId; label: string; hint: string; icon: ReactNode }[] = [
   {
     id: "radar", label: "Problem Radar", hint: "Today's real tech problems and fixes",
     icon: <svg {...ICON_PROPS}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4.5" /><path d="M12 12l6-6" /></svg>,
+  },
+  {
+    id: "sales", label: "Sales", hint: "Find people who need our products, and follow up",
+    icon: <svg {...ICON_PROPS}><circle cx="9" cy="20" r="1.5" /><circle cx="18" cy="20" r="1.5" /><path d="M2 3h3l2.5 12h11.5l2-8H6" /></svg>,
   },
   {
     id: "automation", label: "Automation", hint: "Claude builds PBIs, repos and PRs for you",

@@ -1,0 +1,86 @@
+import asyncio
+import json
+
+import pytest
+
+from app.services import connected_context as cc
+from app.services.radar_store import FileStore
+from app.services.sales_service import DEFAULT_PRODUCTS, SalesService, clean_leads, render_mail
+
+LEAD = {"name": "u/sam", "platform": "reddit", "url": "https://www.reddit.com/r/Teachers/comments/abc/x/", "product": "happy pages",
+        "need": "Games from a storybook", "intent": "high", "quote": "<script>alert(1)</script>"}
+
+
+class Claude:
+    def __init__(self, answer):
+        self.answer = answer
+
+    async def run_custom(self, prompt, options, timeout=0):
+        return json.dumps(self.answer)
+
+
+class Mail:
+    sender = "radar@example.com"
+    recipients = ["team@example.com"]
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, subject, body, to, cc=None):
+        self.sent.append((subject, body, to))
+
+
+def search(svc, send_mail=True):
+    async def go():
+        jid = svc.start_search("happy-pages", ["India"], "", send_mail)
+        await asyncio.gather(*svc.tasks)
+        return svc.jobs[jid]
+
+    return asyncio.run(go())
+
+
+def test_a_lead_needs_a_link_to_the_post_and_is_kept_once():
+    bad = [{**LEAD, "url": u} for u in ("", "javascript:alert(1)", "https://reddit.com/")]
+    got = clean_leads([LEAD, {**LEAD, "url": "https://reddit.com/r/Teachers/comments/abc/x"}, *bad], set(), DEFAULT_PRODUCTS)
+    assert len(got) == 1 and got[0]["product"] == "Happy Pages" and got[0]["stage"] == "New"
+
+
+def test_search_saves_new_leads_and_emails_only_the_team(tmp_path):
+    mail = Mail()
+    svc = SalesService(Claude({"summary": "one", "leads": [LEAD]}), "", FileStore(tmp_path), mail)
+    job = search(svc)
+    assert job["status"] == "done" and job["found"] == 1 and "1 people" in job["mail"]
+    assert mail.sent[0][2] == ["team@example.com"] and "<script>" not in mail.sent[0][1]
+    assert svc.leads()[0]["emailed_at"]
+    assert search(svc)["found"] == 0 and len(mail.sent) == 1  # the same post again: nothing new, nothing sent
+
+
+def test_stage_and_next_step_are_checked_and_saved(tmp_path):
+    svc = SalesService(Claude({"leads": [LEAD]}), "", FileStore(tmp_path))
+    search(svc, send_mail=False)
+    lead_id = svc.leads()[0]["id"]
+    svc.update_lead(lead_id, {"stage": "Demo", "next_step": "Send the video", "due": "2027-01-04", "owner": "Madhavan"})
+    assert "stage: Demo; owner: Madhavan; next step: Send the video; due: 2027-01-04" in svc.describe()
+    for bad in ({"stage": "Sold"}, {"due": "tomorrow"}):
+        with pytest.raises(ValueError):
+            svc.update_lead(lead_id, bad)
+
+
+def test_products_can_be_added_and_all_removed(tmp_path):
+    svc = SalesService(Claude({}), "", FileStore(tmp_path))
+    assert [p["name"] for p in svc.products()] == ["Happy Pages", "Dhisai", "Meeting Agent"]
+    svc.save_product("", "TalkWise", "Speaking practice", "")
+    with pytest.raises(ValueError):
+        svc.save_product("", "talkwise", "again", "")
+    for p in svc.products():
+        assert svc.delete_product(p["id"])
+    assert svc.products() == []
+
+
+def test_chat_reads_sales_only_for_sales_questions():
+    assert cc.wants_sales("Which leads need a follow-up this week?") and cc.wants_sales("show sales leads")
+    assert not cc.wants_sales("who is the lead developer") and not cc.wants_sales("which pipeline failed")
+
+
+def test_mail_with_no_page_link_has_none():
+    assert "Open Sales" not in render_mail(clean_leads([LEAD], set(), DEFAULT_PRODUCTS))

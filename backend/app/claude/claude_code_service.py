@@ -368,7 +368,7 @@ def build_user_prompt(question: str, context: str, history: list[tuple[str, str]
     return f"{convo}<user_question>\n{question}\n</user_question>\n\n{context}"
 
 
-_FEATURES = (("radar", "Problem Radar"), ("trends", "Google Trends"), ("meeting", "Meetings"))
+_FEATURES = (("radar", "Problem Radar"), ("trends", "Google Trends"), ("meeting", "Meetings"), ("sales", "Sales"))
 
 
 def _feature_name(module: str) -> str:

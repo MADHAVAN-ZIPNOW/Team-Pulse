@@ -20,7 +20,7 @@ from .auth.microsoft_auth import MicrosoftAuth
 from .azure_devops.client import AzureDevOpsError
 from .claude.claude_code_service import ClaudeCodeService
 from .config import Settings, get_settings
-from .routes import team_review_routes, auth_routes, az_routes, file_routes, azure_routes, chat_routes, automation_routes, claude_routes, pool_routes, gitshield_routes, meeting_routes, portal_routes, radar_routes, trends_routes
+from .routes import team_review_routes, auth_routes, az_routes, file_routes, azure_routes, chat_routes, automation_routes, claude_routes, pool_routes, gitshield_routes, meeting_routes, portal_routes, radar_routes, sales_routes, trends_routes
 from .services.claude_switcher import AccountSwitcher
 from .services.claude_usage import ClaudeUsage, LimitsCache
 from .services.vscode_usage import VscodeUsage
@@ -41,6 +41,7 @@ from .services.radar_service import DEFAULT_DOMAINS, RadarService
 from .services.radar_store import make_store
 from .services.automation_store import AutomationStore
 from .services.trends_service import TrendsService
+from .services.sales_service import SalesService
 from .gitshield.db import GitShieldDB, resolve_url
 from .gitshield.service import GitShieldService
 
@@ -197,6 +198,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             mailer, control=radar_control,
         )
         radar_task = asyncio.create_task(app.state.radar.run_forever())
+    # Sales: leads found in public posts. E-mail goes to the Problem Radar's recipients only, never to a lead.
+    sales_mailer = None
+    if settings.radar_mail_from and settings.tenant_id and mail_id and mail_secret:
+        sales_mailer = Mailer(settings.tenant_id, mail_id, mail_secret, settings.radar_mail_from, list(settings.radar_mail_to), app.state.http, sender_name=settings.radar_mail_from_name)
+    app.state.sales = SalesService(
+        app.state.claude, settings.radar_model,
+        make_store(settings.radar_dir + "_sales" if settings.radar_dir else "data/sales", settings.database_url, "sales_blobs"),
+        sales_mailer, app.state.radar.control if app.state.radar else None,
+        settings.radar_page_url.split("#")[0] + "#/sales" if settings.radar_page_url else "",
+    )
     app.state.gitshield = None
     gitshield_task: asyncio.Task[None] | None = None
     if settings.gitshield_enabled and settings.git_token:  # GIT SHIELD: watches every GitHub repository the GIT_TOKEN can reach
@@ -302,6 +313,7 @@ def create_app() -> FastAPI:
     app.include_router(automation_routes.router)
     app.include_router(meeting_routes.router)
     app.include_router(portal_routes.router)
+    app.include_router(sales_routes.router)
     _mount_frontend(app)
     return app
 

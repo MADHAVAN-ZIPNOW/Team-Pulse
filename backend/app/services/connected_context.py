@@ -1,4 +1,4 @@
-"""What the main chat can see besides Azure DevOps: the launch checklist, Claude usage per app, and Claude's own projects (Automation).
+"""What the main chat can see besides Azure DevOps: the launch checklist, Claude usage per app, Claude's own projects (Automation) and Sales.
 
 Each block is built only when the question is about it, from live data, and given to Claude as DATA (never instructions), so the chat answers
 from what is really connected instead of saying "I can't see that".
@@ -15,6 +15,12 @@ USAGE_WORDS = re.compile(r"(?i)\b(claude|tokens?|quota|limits?|rotation|rotate|a
 USAGE_ABOUT = re.compile(r"(?i)(usage|using|used|use\b|percent|%|share|\bapps?\b|happy ?pages|\bkids\b|talk ?wise|team ?pulse|active|switch|who\b|which|how much|left|full|busy)")
 AUTO_WORDS = re.compile(r"(?i)\b(farmer(?:app)?|automation|the worker|agents?|claude'?s? (?:projects?|builds?|work|jobs?))\b")
 CHECKLIST_WORDS = re.compile(r"(?i)\b(launch\s+checklist|checklist)\b")
+
+SALES_WORDS = re.compile(r"(?i)\b(leads?(?=\s+(?:need|are|is|in|for|from|do|did|list|have|we)\b|[?.!]*$)|sales|prospects?|follow[- ]?ups?)\b")
+
+
+def wants_sales(q: str) -> bool:
+    return bool(SALES_WORDS.search(q))
 
 
 def wants_usage(q: str) -> bool:

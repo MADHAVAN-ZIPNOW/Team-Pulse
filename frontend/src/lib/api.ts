@@ -201,6 +201,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+// ---- Sales: products, leads from public posts, their stage and next step
+export interface SalesProduct { id: string; name: string; description: string; audience: string }
+export interface SalesLead {
+  id: string; url: string; profile_url: string; name: string; platform: string; country: string; posted: string; need: string; expected_product: string; quote: string;
+  product: string; intent: "high" | "medium" | "low"; why_fit: string; suggested_reply: string; stage: string; owner: string; next_step: string; due: string; notes: string;
+  found_at: string; emailed_at: string;
+}
+export interface SalesJob {
+  id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
+  demand: { idea: string; who: string; example_url: string }[]; error: string; mail: string; started: string;
+}
+export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean }
+
 // ---- GIT SHIELD: every GitHub repository the monitoring token can reach. Nothing is shown until the owner allows it.
 export type GsAccess = "owner" | "approved" | "pending" | "denied" | "none";
 export interface GsStatus {
@@ -293,6 +306,16 @@ export const api = {
   setAuto: (enabled: boolean, organization: string, project: string) =>
     request<AutoStatus>("/api/meetings/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled, organization, project }) }),
   radar: () => request<RadarOverview>("/api/radar"),
+  sales: () => request<SalesOverview>("/api/sales"),
+  salesSearch: (body: { product_id: string; countries: string[]; note: string; email: boolean }) =>
+    request<{ id: string }>("/api/sales/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  salesProductSave: (id: string, body: { name: string; description: string; audience: string }) =>
+    request<SalesProduct>(id ? `/api/sales/products/${encodeURIComponent(id)}` : "/api/sales/products", { method: id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  salesProductDelete: (id: string) => request<void>(`/api/sales/products/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  salesLeadSave: (id: string, body: Partial<Pick<SalesLead, "stage" | "owner" | "next_step" | "due" | "notes">>) =>
+    request<SalesLead>(`/api/sales/leads/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  salesLeadDelete: (id: string) => request<void>(`/api/sales/leads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  salesEmail: (lead_ids: string[]) => request<{ sentTo: number }>("/api/sales/email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lead_ids }) }),
   gsStatus: () => request<GsStatus>("/api/gitshield/status"),
   gsRepos: (f: GsRepoQuery) => {
     const p = new URLSearchParams({ limit: String(f.limit), offset: String(f.offset) });

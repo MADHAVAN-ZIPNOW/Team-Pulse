@@ -14,7 +14,7 @@ from collections import deque
 
 log = logging.getLogger("pr_assistant.claude.usage")
 
-FEATURES = ("PR Assistant", "Problem Radar", "Google Trends", "Meetings")
+FEATURES = ("PR Assistant", "Problem Radar", "Google Trends", "Meetings", "Sales")
 
 
 class ClaudeUsage:
