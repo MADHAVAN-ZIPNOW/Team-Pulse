@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useMedia } from "../hooks/useMedia";
 import {
-  CalendarClock, Columns3, Copy, ExternalLink, Lightbulb, Mail, MessageSquare, Package, Pencil, Plus, Radar, Search, Trash2, Users, X,
+  CalendarClock, ChevronLeft, ChevronRight, Columns3, Copy, ExternalLink, Lightbulb, Mail, MessageSquare, Package, Pencil, Plus, Radar, Search, Trash2, Users, X,
 } from "lucide-react";
 import { api, type SalesLead, type SalesOverview, type SalesProduct, type SalesWish } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
@@ -82,6 +83,49 @@ function Field({ label, children, wide }: { label: string; children: ReactNode; 
       {label}
       {children}
     </label>
+  );
+}
+
+/** How many rows of this height fit in the box, so a list never needs scrolling. */
+function useFit(rowHeight: number): [(node: HTMLElement | null) => void, number] {
+  const [node, setNode] = useState<HTMLElement | null>(null);
+  const [rows, setRows] = useState(3);
+  useEffect(() => {
+    if (!node) return;
+    const measure = () => setRows(Math.max(1, Math.floor(node.clientHeight / rowHeight)));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, [node, rowHeight]);
+  return [setNode, rows];
+}
+
+function usePaged<T>(items: T[], size: number) {
+  const [wanted, setPage] = useState(0);
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const page = Math.min(wanted, pages - 1);
+  return { items: items.slice(page * size, (page + 1) * size), page, pages, setPage };
+}
+
+/** Previous and Next along the bottom; the arrow keys do the same. */
+function Pager({ index, count, onGo, noun }: { index: number; count: number; onGo: (i: number) => void; noun: string }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if ((el && ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) || document.querySelector("[role=dialog]")) return;
+      if (e.key === "ArrowRight" && index < count - 1) onGo(index + 1);
+      if (e.key === "ArrowLeft" && index > 0) onGo(index - 1);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [index, count, onGo]);
+  return (
+    <nav aria-label="Pages" className={`${PANEL} flex shrink-0 items-center justify-between gap-3 px-3 py-2`}>
+      <button className={`${BTN2} w-32`} disabled={index <= 0} onClick={() => onGo(index - 1)}><ChevronLeft size={16} aria-hidden /> Previous</button>
+      <span className="text-sm text-slate-400">{noun} <strong className="text-slate-100">{count === 0 ? 0 : index + 1}</strong> of {count}</span>
+      <button className={`${BTN} w-32`} disabled={index >= count - 1} onClick={() => onGo(index + 1)}>Next <ChevronRight size={16} aria-hidden /></button>
+    </nav>
   );
 }
 
@@ -199,9 +243,10 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
   const [note, setNote] = useState("");
   const [email, setEmail] = useState(data.isAdmin && data.mailReady);
   const running = data.jobs.filter((j) => j.status === "running").length;
+  const past = usePaged(data.jobs.filter((j) => j.kind !== "wishes"), 1);
   return (
-    <div className="grid gap-4 xl:grid-cols-[26rem_1fr]">
-      <div className="space-y-4">
+    <div className="grid h-full min-h-0 content-start gap-3 overflow-y-auto lg:grid-cols-3 lg:content-stretch lg:overflow-hidden">
+      <div className="contents">
         <section className={`${PANEL} p-4`}>
           <h2 className="text-sm font-semibold text-slate-100">Search now</h2>
           <p className="mt-0.5 text-[13px] text-slate-400">Public posts and comments from people asking for what we sell.</p>
@@ -270,10 +315,11 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
         </section>
       </div>
 
-      <div className="min-w-0 space-y-3">
+      <div className="flex min-h-0 min-w-0 flex-col gap-3">
         <h2 className="text-sm font-semibold text-slate-200">Recent searches</h2>
         {data.jobs.every((j) => j.kind === "wishes") && <Blank icon={Radar} title="No searches yet" text="Start one on the left. The automatic search also shows here when it runs." />}
-        {data.jobs.filter((j) => j.kind !== "wishes").map((j) => (
+        <div className="min-h-0 flex-1 overflow-hidden">
+        {past.items.map((j) => (
           <article key={j.id} className={`${PANEL} p-4`}>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-slate-100">{j.title}</h3>
@@ -290,13 +336,13 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
               {j.status === "done" && (
                 <>
                   <p><strong className="text-slate-100">{j.found}</strong> new {j.found === 1 ? "person" : "people"} found. {j.found > 0 && <button className="text-sky-600 hover:underline" onClick={goLeads}>View leads</button>}</p>
-                  {j.summary && <p className="text-slate-400">{j.summary}</p>}
+                  {j.summary && <p className="line-clamp-4 text-slate-400" title={j.summary}>{j.summary}</p>}
                   {j.mail && <p className="text-slate-400">{j.mail}</p>}
                   {j.demand.length > 0 && (
                     <div className="border-t border-slate-800 pt-2">
                       <p className="text-xs font-semibold text-slate-400">People are also asking for</p>
                       <ul className="list-disc pl-5 text-[13px]">
-                        {j.demand.map((d, i) => <li key={i}>{d.idea}{d.who ? ` (${d.who})` : ""} {d.example_url && <Ext href={d.example_url}>example</Ext>}</li>)}
+                        {j.demand.slice(0, 3).map((d, i) => <li key={i}>{d.idea}{d.who ? ` (${d.who})` : ""} {d.example_url && <Ext href={d.example_url}>example</Ext>}</li>)}
                       </ul>
                     </div>
                   )}
@@ -305,6 +351,8 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
             </div>
           </article>
         ))}
+        </div>
+        {past.pages > 1 && <Pager index={past.page} count={past.pages} onGo={past.setPage} noun="Search" />}
       </div>
     </div>
   );
@@ -337,15 +385,19 @@ function ProductDrawer({ product, run, onClose }: { product: SalesProduct; run: 
 
 function Products({ data, run }: { data: SalesOverview; run: Run }) {
   const [edit, setEdit] = useState<SalesProduct | null>(null);
+  const cols = useMedia("(min-width: 1280px)") ? 3 : 2;
+  const [box, rows] = useFit(250);
+  const paged = usePaged(data.products, rows * cols);
   return (
-    <div className="space-y-4">
+    <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-slate-400">{data.products.length} {data.products.length === 1 ? "product" : "products"}. Searches look for buyers of these.</p>
         <button className={BTN} onClick={() => setEdit(NEW_PRODUCT)}><Plus size={15} aria-hidden /> Add product</button>
       </div>
       {data.products.length === 0 && <Blank icon={Package} title="No products yet" text="Add a product so Claude knows what buyers to look for." />}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {data.products.map((p) => {
+      <div ref={box} className="min-h-0 flex-1 overflow-hidden">
+      <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        {paged.items.map((p) => {
           const mine = data.leads.filter((x) => x.product === p.name);
           const stats: [string, number][] = [["Leads", mine.length], ["In progress", mine.filter((x) => isOpen(x) && x.stage !== "New").length], ["Won", mine.filter((x) => x.stage === "Won").length]];
           return (
@@ -377,144 +429,176 @@ function Products({ data, run }: { data: SalesOverview; run: Run }) {
           );
         })}
       </div>
+      </div>
+      {paged.pages > 1 && <Pager index={paged.page} count={paged.pages} onGo={paged.setPage} noun="Page" />}
       {edit && <ProductDrawer product={edit} run={run} onClose={() => setEdit(null)} />}
     </div>
   );
 }
 
-// ---- Leads ----------------------------------------------------------------------------------------
-function Leads({ data, run, open }: { data: SalesOverview; run: Run; open: (id: string) => void }) {
-  const [text, setText] = useState("");
-  const [product, setProduct] = useState("");
-  const [stage, setStage] = useState("");
-  const [intent, setIntent] = useState("");
-  const q = text.trim().toLowerCase();
-  const shown = data.leads.filter((x) => (!product || x.product === product) && (!stage || x.stage === stage) && (!intent || x.intent === intent)
-    && (!q || [x.name, x.need, x.owner, x.country, x.platform].some((v) => v.toLowerCase().includes(q))));
-  const fresh = shown.filter((x) => !x.emailed_at).slice(0, 50);
-  if (data.leads.length === 0) return <Blank icon={Users} title="No leads yet" text="Run a search on “Find customers”. People who need your products will be listed here." />;
+// ---- Leads: one person per screen -----------------------------------------------------------------
+function LeadCard({ x, data, run }: { x: SalesLead; data: SalesOverview; run: Run }) {
+  const [owner, setOwner] = useState(x.owner);
+  const [step, setStep] = useState(x.next_step);
+  const [notes, setNotes] = useState(x.notes);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { setOwner(x.owner); setStep(x.next_step); setNotes(x.notes); }, [x.owner, x.next_step, x.notes]);
+  const save = (body: Parameters<typeof api.salesLeadSave>[1]) => run(() => api.salesLeadSave(x.id, body));
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="relative min-w-[14rem] flex-1">
-          <Search size={15} aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input aria-label="Search leads" placeholder="Search name, need, owner or country" value={text} onChange={(e) => setText(e.target.value)} className={`${INPUT} w-full pl-9`} />
-        </span>
-        <select aria-label="Filter by product" value={product} onChange={(e) => setProduct(e.target.value)} className={INPUT}>
-          <option value="">All products</option>
-          {data.products.map((p) => <option key={p.id}>{p.name}</option>)}
-        </select>
-        <select aria-label="Filter by stage" value={stage} onChange={(e) => setStage(e.target.value)} className={INPUT}>
-          <option value="">All stages</option>
-          {data.stages.map((s) => <option key={s}>{s}</option>)}
-        </select>
-        <select aria-label="Filter by intent" value={intent} onChange={(e) => setIntent(e.target.value)} className={INPUT}>
-          <option value="">Any intent</option>
-          <option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
-        </select>
-        {data.isAdmin && fresh.length > 0 && (
-          <button className={BTN2} disabled={!data.mailReady} title={data.mailTo.join(", ")}
-            onClick={() => window.confirm(`E-mail ${fresh.length} leads to ${data.mailTo.length} people?`) && run(() => api.salesEmail(fresh.map((x) => x.id)), "E-mailed to the team.")}>
-            <Mail size={15} aria-hidden /> E-mail {fresh.length} unsent
+    <div className="grid h-full min-h-0 gap-3 overflow-y-auto lg:grid-cols-[1fr_24rem] lg:overflow-hidden">
+      <article className={`${PANEL} flex min-h-0 flex-col overflow-hidden`}>
+        <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-800 px-5 py-3">
+          <Avatar name={x.name} size="h-11 w-11 text-base" />
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-lg font-semibold text-slate-100">{x.name}</h2>
+            <p className="truncate text-xs text-slate-500">{[x.platform, x.country, x.posted].filter(Boolean).join(" · ")}</p>
+          </div>
+          <Intent value={x.intent} />
+          {x.product && <span className="rounded-full bg-sky-950 px-2.5 py-0.5 text-xs font-semibold text-sky-300">{x.product}</span>}
+          <span className="flex gap-3 text-sm">
+            <Ext href={x.url}>Open post</Ext>
+            {x.profile_url && <Ext href={x.profile_url}>Profile</Ext>}
+          </span>
+          {data.isAdmin && (
+            <button aria-label="E-mail team" className={`${BTN2} !px-2`} disabled={!data.mailReady} title={x.emailed_at ? "E-mail to the team again" : "E-mail this person's details to the team"} onClick={() => run(() => api.salesEmail([x.id]), "E-mailed to the team.")}>
+              <Mail size={15} aria-hidden />
+            </button>
+          )}
+          <button aria-label="Remove" title="Remove this lead" className={`${BTN2} !px-2 !text-red-300`} onClick={() => window.confirm(`Remove ${x.name} from the leads?`) && run(() => api.salesLeadDelete(x.id))}>
+            <Trash2 size={15} aria-hidden />
           </button>
-        )}
-      </div>
-      <div className={`${PANEL} overflow-x-auto`}>
-        <table className="w-full min-w-[60rem] table-fixed text-left text-sm">
-          <thead className="border-b border-slate-800 bg-slate-950/60 text-xs font-semibold text-slate-400">
-            <tr>
-              <th className="w-56 px-4 py-2.5">Person</th>
-              <th className="px-3 py-2.5">Needs</th>
-              <th className="w-36 px-3 py-2.5">Product</th>
-              <th className="w-24 px-3 py-2.5">Intent</th>
-              <th className="w-36 px-3 py-2.5">Stage</th>
-              <th className="w-28 px-3 py-2.5">Owner</th>
-              <th className="w-28 px-3 py-2.5">Due</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800">
-            {shown.map((x) => (
-              <tr key={x.id} onClick={() => open(x.id)} className="cursor-pointer align-middle hover:bg-slate-950/60">
-                <td className="px-4 py-2.5">
-                  <span className="flex items-center gap-2.5">
-                    <Avatar name={x.name} size="h-8 w-8 text-xs" />
-                    <span className="min-w-0">
-                      <button className="block max-w-full truncate font-semibold text-slate-100 hover:text-sky-600" onClick={(e) => { e.stopPropagation(); open(x.id); }}>{x.name}</button>
-                      <span className="block truncate text-xs text-slate-500">{[x.platform, x.country].filter(Boolean).join(" · ")}</span>
-                    </span>
-                  </span>
-                </td>
-                <td className="px-3 py-2.5"><span className="line-clamp-2 text-slate-300">{x.need}</span></td>
-                <td className="truncate px-3 py-2.5 text-slate-300">{x.product || "—"}</td>
-                <td className="px-3 py-2.5"><Intent value={x.intent} /></td>
-                <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
-                  <span className="flex items-center gap-2">
-                    <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${STAGE_DOT[x.stage]}`} />
-                    <select aria-label={`Stage of ${x.name}`} value={x.stage} onChange={(e) => run(() => api.salesLeadSave(x.id, { stage: e.target.value }))} className="min-w-0 flex-1 cursor-pointer rounded-md border border-transparent bg-transparent py-1 text-sm text-slate-200 hover:border-slate-700">
-                      {data.stages.map((s) => <option key={s}>{s}</option>)}
-                    </select>
-                  </span>
-                </td>
-                <td className="truncate px-3 py-2.5 text-slate-300">{x.owner || <span className="text-slate-600">—</span>}</td>
-                <td className="px-3 py-2.5"><Due x={x} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {shown.length === 0 && <p className="px-4 py-8 text-center text-sm text-slate-500">No lead matches these filters.</p>}
-      </div>
-      <p className="text-xs text-slate-500">{shown.length} of {data.leads.length} leads. Found in public posts: check the post before contacting anyone.</p>
+        </header>
+        <div className="min-h-0 flex-1 space-y-2 overflow-hidden px-5 py-2.5">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">What they need</p>
+            <p className="line-clamp-3 text-lg leading-snug text-slate-100 [@media(max-height:760px)]:line-clamp-2 [@media(max-height:760px)]:text-base" title={x.need}>{x.need}</p>
+          </div>
+          {x.expected_product && <p className="line-clamp-2 text-sm text-slate-300 [@media(max-height:760px)]:line-clamp-1" title={x.expected_product}><strong>Expects: </strong>{x.expected_product}</p>}
+          {x.quote && <blockquote className="line-clamp-2 border-l-4 border-sky-600 pl-3 text-sm italic text-slate-400 [@media(max-height:760px)]:line-clamp-1" title={x.quote}>“{x.quote}”</blockquote>}
+          {x.why_fit && <p className="line-clamp-2 text-sm text-slate-400 [@media(max-height:760px)]:line-clamp-1" title={x.why_fit}><strong>Why it fits: </strong>{x.why_fit}</p>}
+          {x.suggested_reply && (
+            <div className="rounded-md border border-slate-800 bg-slate-950/60 px-3 py-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-slate-400">Reply you could post</p>
+                <button className="inline-flex items-center gap-1 text-xs text-sky-600 hover:underline" onClick={() => { navigator.clipboard?.writeText(x.suggested_reply).then(() => setCopied(true)).catch(() => {}); }}>
+                  <Copy size={12} aria-hidden /> {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <p className="line-clamp-3 text-sm text-slate-200 [@media(max-height:760px)]:line-clamp-2 [@media(max-height:640px)]:line-clamp-1" title={x.suggested_reply}>{x.suggested_reply}</p>
+            </div>
+          )}
+        </div>
+      </article>
+
+      <aside className={`${PANEL} flex min-h-0 flex-col gap-2 overflow-hidden p-3`}>
+        <div className="grid shrink-0 grid-cols-2 gap-2">
+          <Field label="Stage">
+            <select value={x.stage} onChange={(e) => save({ stage: e.target.value })} className={`${INPUT} min-w-0 !border-sky-600 font-semibold`}>
+              {data.stages.map((v) => <option key={v}>{v}</option>)}
+            </select>
+          </Field>
+          <Field label="Who is talking"><input maxLength={80} value={owner} onChange={(e) => setOwner(e.target.value)} onBlur={() => owner !== x.owner && save({ owner })} className={`${INPUT} min-w-0`} /></Field>
+          <Field label="Next step"><input maxLength={300} value={step} onChange={(e) => setStep(e.target.value)} onBlur={() => step !== x.next_step && save({ next_step: step })} className={`${INPUT} min-w-0`} /></Field>
+          <Field label="Do it by"><input type="date" value={x.due} onChange={(e) => save({ due: e.target.value })} className={`${INPUT} min-w-0`} /></Field>
+        </div>
+        <textarea aria-label="Notes" placeholder="Notes" maxLength={1500} value={notes} onChange={(e) => setNotes(e.target.value)} onBlur={() => notes !== x.notes && save({ notes })} className={`${AREA} min-h-0 flex-1 resize-none`} />
+        <p className="shrink-0 text-xs text-slate-500">Changes save by themselves.</p>
+      </aside>
     </div>
   );
 }
 
-// ---- Stage board ----------------------------------------------------------------------------------
-function Stages({ data, run, open }: { data: SalesOverview; run: Run; open: (id: string) => void }) {
-  const [over, setOver] = useState("");
+function Leads({ data, run }: { data: SalesOverview; run: Run }) {
+  const [text, setText] = useState("");
+  const [product, setProduct] = useState("");
+  const [at, setAt] = useState({ id: "", index: 0 }); // by person, so a new arrival does not change who is on screen
+  const q = text.trim().toLowerCase();
+  const shown = data.leads.filter((x) => (!product || x.product === product) && (!q || [x.name, x.need, x.owner, x.country, x.platform].some((v) => v.toLowerCase().includes(q))));
+  const found = shown.findIndex((x) => x.id === at.id);
+  const index = found >= 0 ? found : Math.min(at.index, Math.max(0, shown.length - 1));
+  const x = shown[index];
+  const go = (i: number) => setAt({ id: shown[i]?.id ?? "", index: i });
+  const fresh = shown.filter((v) => !v.emailed_at).slice(0, 50);
+  if (data.leads.length === 0) return <Blank icon={Users} title="No leads yet" text="Run a search on “Find customers”. People who need your products will be listed here." />;
   return (
-    <div className="flex h-full min-h-[24rem] flex-col gap-3">
-      <p className="text-sm text-slate-400">Drag a card to another column to change its stage. Click a card to see details.</p>
-      <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2">
-        {data.stages.map((s) => {
-          const list = data.leads.filter((x) => x.stage === s);
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <span className="relative min-w-[14rem] flex-1">
+          <Search size={15} aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input aria-label="Search leads" placeholder="Search name, need, owner or country" value={text} onChange={(e) => { setText(e.target.value); setAt({ id: "", index: 0 }); }} className={`${INPUT} w-full pl-9`} />
+        </span>
+        <select aria-label="Filter by product" value={product} onChange={(e) => { setProduct(e.target.value); setAt({ id: "", index: 0 }); }} className={INPUT}>
+          <option value="">All products</option>
+          {data.products.map((p) => <option key={p.id}>{p.name}</option>)}
+        </select>
+        {data.isAdmin && fresh.length > 0 && (
+          <button className={BTN2} disabled={!data.mailReady} title={data.mailTo.join(", ")}
+            onClick={() => window.confirm(`E-mail ${fresh.length} leads to ${data.mailTo.length} people?`) && run(() => api.salesEmail(fresh.map((v) => v.id)), "E-mailed to the team.")}>
+            <Mail size={15} aria-hidden /> E-mail {fresh.length} unsent
+          </button>
+        )}
+      </div>
+      <div className="min-h-0 flex-1">
+        {x ? <LeadCard key={x.id} x={x} data={data} run={run} /> : <p className="py-10 text-center text-sm text-slate-500">No lead matches this search.</p>}
+      </div>
+      <Pager index={index} count={shown.length} onGo={go} noun="Lead" />
+    </div>
+  );
+}
+
+// ---- Stage: pick a step of the funnel, see its people -----------------------------------------------
+function Stages({ data, run, open }: { data: SalesOverview; run: Run; open: (id: string) => void }) {
+  const [stage, setStage] = useState(data.stages[0]);
+  const cols = useMedia("(min-width: 1280px)") ? 3 : 2;
+  const [box, rows] = useFit(172);
+  const list = data.leads.filter((x) => x.stage === stage);
+  const paged = usePaged(list, rows * cols);
+  const at = data.stages.indexOf(stage);
+  const back = at > 0 && stage !== "Lost" ? data.stages[at - 1] : "";
+  const forward = stage !== "Won" && stage !== "Lost" ? data.stages[at + 1] : "";
+  const move = (id: string, to: string) => run(() => api.salesLeadSave(id, { stage: to }), `Moved to ${to}.`);
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="grid shrink-0 grid-cols-6 gap-1.5" role="group" aria-label="Stages">
+        {data.stages.map((v) => {
+          const count = data.leads.filter((x) => x.stage === v).length;
           return (
-            <section key={s} aria-label={s}
-              onDragOver={(e) => { e.preventDefault(); setOver(s); }}
-              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(""); }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setOver("");
-                const id = e.dataTransfer.getData("text/plain");
-                if (data.leads.some((x) => x.id === id && x.stage !== s)) run(() => api.salesLeadSave(id, { stage: s }));
-              }}
-              className={`flex min-w-[10.5rem] flex-1 basis-0 flex-col rounded-lg border ${over === s ? "border-sky-600 bg-sky-950" : "border-slate-800 bg-slate-950"}`}>
-              <header className="flex shrink-0 items-center gap-2 px-3 py-2.5">
-                <span aria-hidden className={`h-2.5 w-2.5 rounded-full ${STAGE_DOT[s]}`} />
-                <h3 className="text-sm font-semibold text-slate-100">{s}</h3>
-                <span className="ml-auto rounded-full bg-white px-2 text-xs font-semibold text-slate-400">{list.length}</span>
-              </header>
-              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
-                {list.length === 0 && <p className="rounded-md border border-dashed border-slate-700 px-2 py-4 text-center text-xs text-slate-500">No leads</p>}
-                {list.map((x) => (
-                  <button key={x.id} draggable onDragStart={(e) => e.dataTransfer.setData("text/plain", x.id)} onClick={() => open(x.id)}
-                    className="block w-full cursor-grab rounded-md border border-slate-800 bg-white p-3 text-left shadow-sm hover:border-sky-600 active:cursor-grabbing">
-                    <span className="flex items-center gap-2">
-                      <Avatar name={x.name} size="h-6 w-6 text-[10px]" />
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-slate-100">{x.name}</span>
-                    </span>
-                    <span className="mt-1.5 line-clamp-2 text-[13px] text-slate-300">{x.need}</span>
-                    {x.product && <span className="mt-2 inline-block rounded-full bg-sky-950 px-2 py-0.5 text-[11px] font-semibold text-sky-300">{x.product}</span>}
-                    <span className="mt-2 flex items-center justify-between gap-2 text-xs text-slate-500">
-                      <span className="truncate">{x.owner || "Unassigned"}</span>
-                      {x.due && <Due x={x} />}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
+            <button key={v} aria-pressed={v === stage} onClick={() => { setStage(v); paged.setPage(0); }}
+              className={`rounded-lg border px-3 py-2 text-left ${v === stage ? "border-sky-600 bg-sky-600 text-white shadow" : "border-slate-800 bg-white text-slate-200 hover:border-sky-600"}`}>
+              <span className="flex items-center gap-2 text-xs font-semibold">
+                <span aria-hidden className={`h-2 w-2 rounded-full ${v === stage ? "bg-white" : STAGE_DOT[v]}`} /> <span className="truncate">{v}</span>
+              </span>
+              <span className="mt-0.5 block text-2xl font-semibold leading-tight">{count}</span>
+            </button>
           );
         })}
       </div>
+      <div ref={box} className="min-h-0 flex-1 overflow-hidden">
+        {list.length === 0 ? <p className="py-10 text-center text-sm text-slate-500">Nobody is at “{stage}” yet.</p> : (
+          <div className="grid auto-rows-[160px] gap-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+            {paged.items.map((x) => (
+              <article key={x.id} className={`${PANEL} flex min-w-0 flex-col p-3`}>
+                <button className="flex items-center gap-2 text-left" onClick={() => open(x.id)}>
+                  <Avatar name={x.name} size="h-7 w-7 text-xs" />
+                  <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-100 hover:text-sky-600">{x.name}</span>
+                  {x.product && <span className="shrink-0 rounded-full bg-sky-950 px-2 py-0.5 text-[11px] font-semibold text-sky-300">{x.product}</span>}
+                </button>
+                <p className="mt-1.5 line-clamp-2 text-[13px] text-slate-300" title={x.need}>{x.need}</p>
+                <p className="mt-auto flex items-center justify-between gap-2 pb-2 text-xs text-slate-500">
+                  <span className="truncate">{x.owner || "Unassigned"}</span>
+                  {x.due && <Due x={x} />}
+                </p>
+                <div className="flex gap-2 border-t border-slate-800 pt-2">
+                  {back && <button aria-label={`Move ${x.name} back to ${back}`} title={`Back to ${back}`} onClick={() => move(x.id, back)} className="h-7 rounded-md border border-slate-700 px-2 text-slate-400 hover:bg-slate-950"><ChevronLeft size={14} /></button>}
+                  <button onClick={() => open(x.id)} className="h-7 rounded-md border border-slate-700 px-3 text-xs font-semibold text-slate-300 hover:bg-slate-950">Details</button>
+                  {forward && <button onClick={() => move(x.id, forward)} className="ml-auto inline-flex h-7 items-center gap-1 rounded-md bg-sky-950 px-3 text-xs font-semibold text-sky-600 hover:bg-sky-900">Move to {forward} <ChevronRight size={14} aria-hidden /></button>}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+      <Pager index={paged.page} count={paged.pages} onGo={paged.setPage} noun="Page" />
     </div>
   );
 }
@@ -524,37 +608,33 @@ function NextSteps({ data, open, goLeads }: { data: SalesOverview; open: (id: st
   const now = day();
   const week = day(7);
   const todo = data.leads.filter((x) => isOpen(x) && (x.next_step || x.due)).sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
-  const groups: [string, string, SalesLead[]][] = [
-    ["Late", "text-red-300", todo.filter((x) => x.due && x.due < now)],
-    ["Next 7 days", "text-slate-100", todo.filter((x) => x.due >= now && x.due <= week)],
-    ["Later", "text-slate-100", todo.filter((x) => x.due > week)],
-    ["No date", "text-slate-400", todo.filter((x) => !x.due)],
-  ];
+  const [box, rows] = useFit(62);
+  const paged = usePaged(todo, rows);
+  const when = (x: SalesLead) => (!x.due ? "No date" : x.due < now ? "Late" : x.due <= week ? "This week" : "Later");
+  const tone: Record<string, string> = { Late: "bg-red-950 text-red-300", "This week": "bg-amber-950 text-amber-300", Later: "bg-slate-950 text-slate-400", "No date": "bg-slate-950 text-slate-400" };
   if (todo.length === 0) {
     return <Blank icon={CalendarClock} title="Nothing to follow up" text="Open a lead and write its next step and date. It will show here."
       action={data.leads.length > 0 && <button className={BTN} onClick={goLeads}>Go to leads</button>} />;
   }
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
-      {groups.filter(([, , list]) => list.length > 0).map(([title, tone, list]) => (
-        <section key={title}>
-          <h3 className={`mb-2 text-sm font-semibold ${tone}`}>{title} <span className="text-slate-500">({list.length})</span></h3>
-          <ul className={`${PANEL} divide-y divide-slate-800`}>
-            {list.map((x) => (
-              <li key={x.id}>
-                <button onClick={() => open(x.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-slate-950/60">
-                  <Avatar name={x.name} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold text-slate-100">{x.next_step || "No next step written"}</span>
-                    <span className="block truncate text-xs text-slate-500">{[x.name, x.product, x.stage, x.owner || "Unassigned"].filter(Boolean).join(" · ")}</span>
-                  </span>
-                  <span className="text-sm"><Due x={x} /></span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-col gap-3">
+      <div ref={box} className="min-h-0 flex-1 overflow-hidden">
+        <ul className={`${PANEL} divide-y divide-slate-800`}>
+          {paged.items.map((x) => (
+            <li key={x.id}>
+              <button onClick={() => open(x.id)} className="flex h-[60px] w-full items-center gap-3 px-4 text-left hover:bg-slate-950/60">
+                <span className={`w-20 shrink-0 rounded-full py-0.5 text-center text-xs font-semibold ${tone[when(x)]}`}>{when(x)}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-semibold text-slate-100">{x.next_step || "No next step written"}</span>
+                  <span className="block truncate text-xs text-slate-500">{[x.name, x.product, x.stage, x.owner || "Unassigned"].filter(Boolean).join(" · ")}</span>
+                </span>
+                <span className="text-sm"><Due x={x} /></span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <Pager index={paged.page} count={paged.pages} onGo={paged.setPage} noun="Page" />
     </div>
   );
 }
@@ -572,6 +652,8 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
   const q = text.trim().toLowerCase();
   const shown = all.filter((x) => (!country || x.country === country) && (!platform || x.platform === platform)
     && (!q || [x.wanted, x.category, x.name, x.price].some((v) => v.toLowerCase().includes(q))));
+  const [box, rows] = useFit(68);
+  const paged = usePaged(shown, Math.max(1, rows - 1)); // one row's room is the table heading
   const stats: [string, string][] = [
     ["People", String(all.length)],
     ["Said a price", String(all.filter((x) => x.price).length)],
@@ -579,9 +661,9 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
     ["Last e-mail", mail.last ? formatWhen(mail.last) : "Not yet"],
   ];
   return (
-    <div className="space-y-3">
+    <div className="flex h-full min-h-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-slate-400">Business owners and others in the US, UK, Europe and India who ask or wish for an app, or say they would pay. Searching and e-mail are automatic: every hour the team gets only the new ones. Nothing new, no e-mail.</p>
+        <p className="max-w-2xl text-sm text-slate-400 [@media(max-height:700px)]:hidden">Business owners and others in the US, UK, Europe and India who ask or wish for an app, or say they would pay. Searching and e-mail are automatic: every hour the team gets only the new ones. Nothing new, no e-mail.</p>
         <span className="flex gap-2">
           {data.isAdmin && (
             <button className={BTN2} disabled={!data.mailReady || all.every((x) => !!x.emailed_at)} title={data.mailTo.join(", ")}
@@ -594,16 +676,16 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
           </button>
         </span>
       </div>
-      <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-3 md:grid-cols-4 [@media(max-height:700px)]:hidden">
         {stats.map(([label, value]) => (
-          <div key={label} className={`${PANEL} px-4 py-2.5`}>
+          <div key={label} className={`${PANEL} flex items-baseline justify-between gap-2 px-3 py-1.5`}>
             <dt className="text-xs text-slate-500">{label}</dt>
-            <dd className="text-xl font-semibold text-slate-100">{value}</dd>
+            <dd className="text-sm font-semibold text-slate-100">{value}</dd>
           </div>
         ))}
       </dl>
       {job && (
-        <div className={`${PANEL} px-4 py-2.5 text-sm text-slate-300`}>
+        <div className={`${PANEL} truncate px-4 py-1.5 text-sm text-slate-300`}>
           {running ? <Spinner label="Claude is searching. You can leave this page; the results are saved." />
             : job.status === "error" ? <span className="text-red-300">Last search failed: {job.error}</span>
             : <span>Last search {formatWhen(job.started)}: <strong>{job.found}</strong> new. {job.summary} {job.mail}</span>}
@@ -630,7 +712,8 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
               {uniq((x) => x.platform).map((c) => <option key={c}>{c}</option>)}
             </select>
           </div>
-          <div className={`${PANEL} overflow-x-auto`}>
+          <div ref={box} className="min-h-0 flex-1 overflow-hidden">
+            <div className={`${PANEL} overflow-x-auto overflow-y-hidden`}>
             <table className="w-full min-w-[60rem] table-fixed text-left text-sm">
               <thead className="border-b border-slate-800 bg-slate-950/60 text-xs font-semibold text-slate-400">
                 <tr>
@@ -643,14 +726,13 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {shown.map((x) => (
-                  <tr key={x.id} className="align-top hover:bg-slate-950/60">
-                    <td className="px-4 py-3">
-                      <p className="font-medium text-slate-100">{x.wanted}</p>
-                      {x.quote && <p className="mt-0.5 line-clamp-2 text-[13px] italic text-slate-500" title={x.quote}>“{x.quote}”</p>}
-                      {x.category && <span className="mt-1 inline-block rounded-full bg-slate-950 px-2 py-0.5 text-[11px] font-semibold text-slate-400">{x.category}</span>}
+                {paged.items.map((x) => (
+                  <tr key={x.id} className="h-[68px] align-middle hover:bg-slate-950/60">
+                    <td className="px-4 py-1">
+                      <p className="truncate font-medium text-slate-100" title={x.wanted}>{x.wanted}</p>
+                      {x.quote && <p className="truncate text-[13px] italic text-slate-500" title={x.quote}>“{x.quote}”</p>}
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-1">
                       <span className="flex items-center gap-2">
                         <Avatar name={x.name} size="h-8 w-8 text-xs" />
                         <span className="min-w-0">
@@ -660,13 +742,13 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
                         </span>
                       </span>
                     </td>
-                    <td className="px-3 py-3 text-slate-300">{x.subscription || <span className="text-slate-600">Not said</span>}</td>
-                    <td className="px-3 py-3">{x.price ? <span className="font-semibold text-emerald-300">{x.price}</span> : <span className="text-slate-600">Not said</span>}</td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-1 text-slate-300">{x.subscription || <span className="text-slate-600">Not said</span>}</td>
+                    <td className="px-3 py-1">{x.price ? <span className="font-semibold text-emerald-300">{x.price}</span> : <span className="text-slate-600">Not said</span>}</td>
+                    <td className="px-3 py-1">
                       <Ext href={x.url}>{x.platform}</Ext>
                       <p className="text-xs text-slate-500">{[x.posted, x.emailed_at ? "e-mailed" : ""].filter(Boolean).join(" · ")}</p>
                     </td>
-                    <td className="px-2 py-3">
+                    <td className="px-2 py-1">
                       <button aria-label={`Remove ${x.name}`} title="Remove" onClick={() => window.confirm("Remove this entry?") && run(() => api.salesWishDelete(x.id))} className="rounded-md p-1.5 text-slate-500 hover:bg-red-950 hover:text-red-300"><Trash2 size={15} /></button>
                     </td>
                   </tr>
@@ -674,8 +756,9 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
               </tbody>
             </table>
             {shown.length === 0 && <p className="px-4 py-8 text-center text-sm text-slate-500">Nothing matches these filters.</p>}
+            </div>
           </div>
-          <p className="text-xs text-slate-500">Found in public posts and reviews: open the source and check it before relying on it.</p>
+          <Pager index={paged.page} count={paged.pages} onGo={paged.setPage} noun="Page" />
         </>
       )}
     </div>
@@ -728,38 +811,37 @@ export function SalesPage({ onOpenChat }: { onOpenChat: () => void }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-slate-950">
-      <header className="shrink-0 border-b border-slate-800 bg-white px-6 pt-4">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+      <header className="shrink-0 border-b border-slate-800 bg-white px-4 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h1 className="text-xl font-semibold text-slate-100">Sales</h1>
-            <p className="text-[13px] text-slate-500">Find people who need our products, and follow up until they buy.</p>
           </div>
           <dl className="flex flex-wrap gap-2">
             {stats.map(([label, value, tone]) => (
-              <div key={label} className="min-w-[6.5rem] rounded-lg border border-slate-800 px-3 py-1.5">
+              <div key={label} className="flex items-baseline gap-1.5 rounded-md border border-slate-800 px-2.5 py-1">
                 <dt className="text-xs text-slate-500">{label}</dt>
-                <dd className={`text-xl font-semibold leading-tight ${tone}`}>{value}</dd>
+                <dd className={`text-sm font-semibold ${tone}`}>{value}</dd>
               </div>
             ))}
           </dl>
         </div>
-        <nav className="mt-3 flex gap-1 overflow-x-auto" role="tablist">
+        <nav className="mt-1 flex gap-1 overflow-x-auto" role="tablist">
           {TABS.map(({ id, label, icon: Icon }) => (
             <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
-              className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold ${tab === id ? "border-sky-600 text-sky-600" : "border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200"}`}>
+              className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-semibold ${tab === id ? "border-sky-600 text-sky-600" : "border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200"}`}>
               <Icon size={15} aria-hidden /> {label}
               {id === "leads" && data.leads.length > 0 && <span className="rounded-full bg-slate-950 px-1.5 text-xs text-slate-400">{data.leads.length}</span>}
             </button>
           ))}
         </nav>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+      <div className="min-h-0 flex-1 overflow-hidden p-3">
         <div className="mx-auto flex h-full max-w-[96rem] flex-col gap-3">
           {error && <ErrorState message={error} />}
           <div className="min-h-0 flex-1">
             {tab === "find" && <Find data={data} run={run} goLeads={() => setTab("leads")} />}
             {tab === "products" && <Products data={data} run={run} />}
-            {tab === "leads" && <Leads data={data} run={run} open={setOpenId} />}
+            {tab === "leads" && <Leads data={data} run={run} />}
             {tab === "stage" && <Stages data={data} run={run} open={setOpenId} />}
             {tab === "next" && <NextSteps data={data} open={setOpenId} goLeads={() => setTab("leads")} />}
             {tab === "demand" && <Demand data={data} run={run} />}
