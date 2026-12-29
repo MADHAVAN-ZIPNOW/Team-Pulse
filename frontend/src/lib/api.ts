@@ -209,11 +209,15 @@ export interface SalesLead {
   found_at: string; emailed_at: string;
 }
 export interface SalesAuto { on: boolean; email: boolean; minutes: number; last: string }
+export interface SalesWish {
+  id: string; url: string; profile_url: string; name: string; platform: string; country: string; posted: string; wanted: string; category: string;
+  subscription: string; price: string; quote: string; found_at: string; emailed_at: string;
+}
 export interface SalesJob {
-  auto: boolean; id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
+  kind: "leads" | "wishes"; auto: boolean; id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
   demand: { idea: string; who: string; example_url: string }[]; error: string; mail: string; started: string;
 }
-export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean; auto: SalesAuto }
+export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean; auto: SalesAuto; wishes: SalesWish[]; wishMail: number }
 
 // ---- GIT SHIELD: every GitHub repository the monitoring token can reach. Nothing is shown until the owner allows it.
 export type GsAccess = "owner" | "approved" | "pending" | "denied" | "none";
@@ -310,6 +314,9 @@ export const api = {
   sales: () => request<SalesOverview>("/api/sales"),
   salesSearch: (body: { product_id: string; countries: string[]; note: string; email: boolean }) =>
     request<{ id: string }>("/api/sales/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  salesWishSearch: () => request<{ id: string }>("/api/sales/wishes/search", { method: "POST" }),
+  salesWishEmail: () => request<{ entries: number; sentTo: number }>("/api/sales/wishes/email", { method: "POST" }),
+  salesWishDelete: (id: string) => request<void>(`/api/sales/wishes/${encodeURIComponent(id)}`, { method: "DELETE" }),
   salesTestMail: () => request<{ sentTo: string }>("/api/sales/test-mail", { method: "POST" }),
   salesAutoSave: (body: { on: boolean; minutes: number; email: boolean }) =>
     request<SalesAuto>("/api/sales/auto", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),

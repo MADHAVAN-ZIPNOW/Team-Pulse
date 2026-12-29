@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
-  CalendarClock, Columns3, Copy, ExternalLink, Mail, MessageSquare, Package, Pencil, Plus, Radar, Search, Trash2, Users, X,
+  CalendarClock, Columns3, Copy, ExternalLink, Lightbulb, Mail, MessageSquare, Package, Pencil, Plus, Radar, Search, Trash2, Users, X,
 } from "lucide-react";
-import { api, type SalesLead, type SalesOverview, type SalesProduct } from "../lib/api";
+import { api, type SalesLead, type SalesOverview, type SalesProduct, type SalesWish } from "../lib/api";
 import { useAsync } from "../hooks/useAsync";
 import { formatWhen } from "../lib/time";
 import { ErrorState, Spinner } from "../components/common";
 
-type Tab = "find" | "products" | "leads" | "stage" | "next" | "ask";
+type Tab = "find" | "products" | "leads" | "stage" | "next" | "ask" | "demand";
 const TABS: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: "find", label: "Find customers", icon: Radar },
   { id: "products", label: "Products", icon: Package },
@@ -15,6 +15,7 @@ const TABS: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: "stage", label: "Stage", icon: Columns3 },
   { id: "next", label: "Next step", icon: CalendarClock },
   { id: "ask", label: "Ask in chat", icon: MessageSquare },
+  { id: "demand", label: "Product demand", icon: Lightbulb },
 ];
 const QUESTIONS = [
   "Which leads need a follow-up this week?",
@@ -261,7 +262,7 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
               </button>
             )}
             <p className="text-xs text-slate-500">
-              Takes one product at a time, then all of them. Each search uses the Claude limit.
+              Every other search is for product demand; the rest take one product at a time. Each uses the Claude limit.
               {data.auto.last ? ` Last started ${formatWhen(data.auto.last)}.` : ""}
             </p>
             {!data.mailReady && <p className="rounded-md bg-amber-950 px-2.5 py-1.5 text-xs text-amber-300">E-mail is not ready: it needs the radar mailbox and at least one recipient.</p>}
@@ -271,8 +272,8 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
 
       <div className="min-w-0 space-y-3">
         <h2 className="text-sm font-semibold text-slate-200">Recent searches</h2>
-        {data.jobs.length === 0 && <Blank icon={Radar} title="No searches yet" text="Start one on the left. The automatic search also shows here when it runs." />}
-        {data.jobs.map((j) => (
+        {data.jobs.every((j) => j.kind === "wishes") && <Blank icon={Radar} title="No searches yet" text="Start one on the left. The automatic search also shows here when it runs." />}
+        {data.jobs.filter((j) => j.kind !== "wishes").map((j) => (
           <article key={j.id} className={`${PANEL} p-4`}>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-slate-100">{j.title}</h3>
@@ -558,6 +559,126 @@ function NextSteps({ data, open, goLeads }: { data: SalesOverview; open: (id: st
   );
 }
 
+// ---- Product demand: what people say they would pay for --------------------------------------------
+function Demand({ data, run }: { data: SalesOverview; run: Run }) {
+  const [text, setText] = useState("");
+  const [country, setCountry] = useState("");
+  const [platform, setPlatform] = useState("");
+  const all = data.wishes;
+  const job = data.jobs.find((j) => j.kind === "wishes");
+  const running = job?.status === "running";
+  const waiting = all.filter((x) => !x.emailed_at).length;
+  const uniq = (pick: (x: SalesWish) => string) => [...new Set(all.map(pick).filter(Boolean))].sort();
+  const q = text.trim().toLowerCase();
+  const shown = all.filter((x) => (!country || x.country === country) && (!platform || x.platform === platform)
+    && (!q || [x.wanted, x.category, x.name, x.price].some((v) => v.toLowerCase().includes(q))));
+  const stats: [string, string][] = [
+    ["People", String(all.length)],
+    ["Said a price", String(all.filter((x) => x.price).length)],
+    ["Sources", String(uniq((x) => x.platform).length)],
+    ["Next e-mail", `${Math.min(waiting, data.wishMail)} of ${data.wishMail}`],
+  ];
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-2xl text-sm text-slate-400">People in the US, UK, Europe and India who wrote that they would pay for a product. A separate e-mail goes to the team each time {data.wishMail} new people are collected.</p>
+        <span className="flex gap-2">
+          {data.isAdmin && (
+            <button className={BTN2} disabled={!data.mailReady || waiting === 0} title={data.mailTo.join(", ")}
+              onClick={() => window.confirm(`E-mail ${Math.min(waiting, 25)} entries to ${data.mailTo.length} people?`) && run(() => api.salesWishEmail(), "Demand e-mail sent.")}>
+              <Mail size={15} aria-hidden /> E-mail {Math.min(waiting, 25)} now
+            </button>
+          )}
+          <button className={BTN} disabled={running} onClick={() => run(() => api.salesWishSearch(), "Search started. It takes several minutes.")}>
+            <Search size={15} aria-hidden /> {running ? "Searching…" : "Find demand now"}
+          </button>
+        </span>
+      </div>
+      <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {stats.map(([label, value]) => (
+          <div key={label} className={`${PANEL} px-4 py-2.5`}>
+            <dt className="text-xs text-slate-500">{label}</dt>
+            <dd className="text-xl font-semibold text-slate-100">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {job && (
+        <div className={`${PANEL} px-4 py-2.5 text-sm text-slate-300`}>
+          {running ? <Spinner label="Claude is searching. You can leave this page; the results are saved." />
+            : job.status === "error" ? <span className="text-red-300">Last search failed: {job.error}</span>
+            : <span>Last search {formatWhen(job.started)}: <strong>{job.found}</strong> new. {job.summary} {job.mail}</span>}
+        </div>
+      )}
+      {all.length === 0 ? (
+        <Blank icon={Lightbulb} title="Nothing collected yet" text="Press “Find demand now”, or wait for the automatic search." />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="relative min-w-[14rem] flex-1">
+              <Search size={15} aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+              <input aria-label="Search product demand" placeholder="Search product, person or price" value={text} onChange={(e) => setText(e.target.value)} className={`${INPUT} w-full pl-9`} />
+            </span>
+            <select aria-label="Filter by country" value={country} onChange={(e) => setCountry(e.target.value)} className={INPUT}>
+              <option value="">All countries</option>
+              {uniq((x) => x.country).map((c) => <option key={c}>{c}</option>)}
+            </select>
+            <select aria-label="Filter by source" value={platform} onChange={(e) => setPlatform(e.target.value)} className={INPUT}>
+              <option value="">All sources</option>
+              {uniq((x) => x.platform).map((c) => <option key={c}>{c}</option>)}
+            </select>
+          </div>
+          <div className={`${PANEL} overflow-x-auto`}>
+            <table className="w-full min-w-[60rem] table-fixed text-left text-sm">
+              <thead className="border-b border-slate-800 bg-slate-950/60 text-xs font-semibold text-slate-400">
+                <tr>
+                  <th className="px-4 py-2.5">Product they want</th>
+                  <th className="w-52 px-3 py-2.5">Person</th>
+                  <th className="w-32 px-3 py-2.5">Subscription</th>
+                  <th className="w-32 px-3 py-2.5">Will pay</th>
+                  <th className="w-32 px-3 py-2.5">Source</th>
+                  <th className="w-12 px-2 py-2.5"><span className="sr-only">Remove</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {shown.map((x) => (
+                  <tr key={x.id} className="align-top hover:bg-slate-950/60">
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-slate-100">{x.wanted}</p>
+                      {x.quote && <p className="mt-0.5 line-clamp-2 text-[13px] italic text-slate-500" title={x.quote}>“{x.quote}”</p>}
+                      {x.category && <span className="mt-1 inline-block rounded-full bg-slate-950 px-2 py-0.5 text-[11px] font-semibold text-slate-400">{x.category}</span>}
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className="flex items-center gap-2">
+                        <Avatar name={x.name} size="h-8 w-8 text-xs" />
+                        <span className="min-w-0">
+                          {x.profile_url ? <a href={x.profile_url} target="_blank" rel="noreferrer noopener" className="block truncate font-semibold text-slate-100 hover:text-sky-600">{x.name}</a>
+                            : <span className="block truncate font-semibold text-slate-100">{x.name}</span>}
+                          <span className="block truncate text-xs text-slate-500">{x.country || "Country not said"}</span>
+                        </span>
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 text-slate-300">{x.subscription || <span className="text-slate-600">Not said</span>}</td>
+                    <td className="px-3 py-3">{x.price ? <span className="font-semibold text-emerald-300">{x.price}</span> : <span className="text-slate-600">Not said</span>}</td>
+                    <td className="px-3 py-3">
+                      <Ext href={x.url}>{x.platform}</Ext>
+                      <p className="text-xs text-slate-500">{[x.posted, x.emailed_at ? "e-mailed" : ""].filter(Boolean).join(" · ")}</p>
+                    </td>
+                    <td className="px-2 py-3">
+                      <button aria-label={`Remove ${x.name}`} title="Remove" onClick={() => window.confirm("Remove this entry?") && run(() => api.salesWishDelete(x.id))} className="rounded-md p-1.5 text-slate-500 hover:bg-red-950 hover:text-red-300"><Trash2 size={15} /></button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {shown.length === 0 && <p className="px-4 py-8 text-center text-sm text-slate-500">Nothing matches these filters.</p>}
+          </div>
+          <p className="text-xs text-slate-500">Found in public posts and reviews: open the source and check it before relying on it.</p>
+        </>
+      )}
+    </div>
+  );
+}
+
 // ---- the page -------------------------------------------------------------------------------------
 export function SalesPage({ onOpenChat }: { onOpenChat: () => void }) {
   const overview = useAsync(() => api.sales(), []);
@@ -638,6 +759,7 @@ export function SalesPage({ onOpenChat }: { onOpenChat: () => void }) {
             {tab === "leads" && <Leads data={data} run={run} open={setOpenId} />}
             {tab === "stage" && <Stages data={data} run={run} open={setOpenId} />}
             {tab === "next" && <NextSteps data={data} open={setOpenId} goLeads={() => setTab("leads")} />}
+            {tab === "demand" && <Demand data={data} run={run} />}
             {tab === "ask" && (
               <div className="mx-auto max-w-2xl">
                 <section className={`${PANEL} p-5`}>

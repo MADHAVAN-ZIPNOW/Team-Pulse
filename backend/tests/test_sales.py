@@ -101,10 +101,11 @@ def test_it_searches_by_itself_every_30_minutes_and_never_adds_a_removed_lead_ag
         assert first["auto"] and first["title"] == "Happy Pages" and first["found"] == 1
         assert await step(29) is None
         svc.delete_lead(svc.leads()[0]["id"])
-        second = await step(30)
+        assert (await step(30))["kind"] == "wishes"  # every other search is for product demand
+        second = await step(60)
         assert second["title"] == "Dhisai" and second["found"] == 0 and len(svc.mailer.sent) == 1
         svc.set_auto(False, 30, True)
-        assert await step(90) is None
+        assert await step(120) is None
 
     asyncio.run(go())
 
@@ -115,3 +116,24 @@ def test_the_test_mail_goes_to_one_address_and_marks_nothing(tmp_path):
     assert asyncio.run(svc.send_test("me@example.com")) == "me@example.com"
     subject, body, to = mail.sent[0]
     assert subject.startswith("TEST") and to == ["me@example.com"] and "not a real person" in body and svc.leads() == []
+
+
+def test_demand_is_e_mailed_separately_only_when_ten_people_are_waiting(tmp_path):
+    def wish(n, **more):
+        return {"name": f"user{n}", "platform": "reddit", "url": f"https://reddit.com/r/x/comments/{n}/", "wanted": "A tool", "price": "$5 a month", **more}
+
+    claude, mail = Claude({"wishes": [wish(n) for n in range(9)] + [wish(20, name="user1"), wish(21, url="")]}), Mail()
+    svc = SalesService(claude, "", FileStore(tmp_path), mail)
+
+    async def go():
+        jid = svc.start_wish_search(True)
+        await asyncio.gather(*svc.tasks)
+        return svc.jobs[jid]
+
+    first = asyncio.run(go())
+    assert first["found"] == 9 and mail.sent == [] and "9 of 10" in first["mail"]
+    claude.answer = {"wishes": [wish(30, price="")]}
+    asyncio.run(go())
+    subject, body, _ = mail.sent[0]
+    assert "10 people" in subject and "$5 a month" in body and "not said" in body
+    assert all(x["emailed_at"] for x in svc.wishes())

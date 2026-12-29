@@ -16,7 +16,7 @@ USAGE_ABOUT = re.compile(r"(?i)(usage|using|used|use\b|percent|%|share|\bapps?\b
 AUTO_WORDS = re.compile(r"(?i)\b(farmer(?:app)?|automation|the worker|agents?|claude'?s? (?:projects?|builds?|work|jobs?))\b")
 CHECKLIST_WORDS = re.compile(r"(?i)\b(launch\s+checklist|checklist)\b")
 
-SALES_WORDS = re.compile(r"(?i)\b(leads?(?=\s+(?:need|are|is|in|for|from|do|did|list|have|we)\b|[?.!]*$)|sales|prospects?|follow[- ]?ups?)\b")
+SALES_WORDS = re.compile(r"(?i)\b(leads?(?=\s+(?:need|are|is|in|for|from|do|did|list|have|we)\b|[?.!]*$)|sales|prospects?|follow[- ]?ups?|willing to pay|would pay|product (?:demand|wishes))\b")
 
 
 def wants_sales(q: str) -> bool:

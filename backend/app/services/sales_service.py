@@ -38,6 +38,42 @@ MAX_LEADS = 500
 MAX_RUNNING = 2
 MAX_SEEN = 5000
 AUTO_MINUTES = (30, 60, 180, 360, 720, 1440)
+WISH_TURN = "wishes"  # in the automatic rotation: every other search is for product demand
+WISH_MAIL = 10  # the demand e-mail leaves by itself once this many new people are waiting
+WISH_MAIL_MAX = 25
+WISH_COUNTRIES = ("United States", "United Kingdom", "Europe", "India")
+# Each demand search looks in one group of places, in turn, so it is not always the same few sites.
+WISH_SOURCES = (
+    "Reddit (r/SomebodyMakeThis, r/AppIdeas, r/SaaS, r/Entrepreneur, r/smallbusiness and trade subreddits), X, LinkedIn public posts, Threads, Bluesky",
+    "Product Hunt discussions, Indie Hackers, Hacker News (Ask HN), Software Recommendations Stack Exchange, AlternativeTo, GitHub feature requests, public Canny and feedback boards",
+    "Google Play and Apple App Store reviews, G2, Capterra, Trustpilot and Chrome Web Store reviews (people asking for a feature or an alternative they would pay for)",
+    "YouTube comments, Quora, Mumsnet, MoneySavingExpert, teacher, parent, driver and shop-owner forums, Gutefrage and other European forums, Upwork and freelance job posts asking for a tool",
+)
+
+WISH_PROMPT = """Find real people who wrote, in a PUBLIC post, comment or review, that they WOULD PAY or subscribe for an app or software product, or that ask
+what it costs because they want to buy it. Any kind of product, not only ours. Today is {today}.
+Typical words: "I would pay for", "take my money", "I'd subscribe", "willing to pay $X a month", "is there a paid app that", "shut up and take my money".
+
+WHERE (countries): {countries}.
+LOOK IN THESE PLACES THIS TIME: {sources}.
+- Many sites cannot be opened: use WebSearch and report only what a result shows.
+- Hacker News: WebFetch https://hn.algolia.com/api/v1/search_by_date?query=%22would%20pay%22&tags=comment
+- Software requests: WebFetch https://api.stackexchange.com/2.3/questions?order=desc&sort=creation&site=softwarerecs&filter=withbody
+
+RULES
+- Never invent a person, post, quote, price, date or link. Every entry needs the URL of the post itself.
+- One entry per person, each person asking for something. Aim for 15 different people; fewer real ones are better than invented ones.
+- "price" and "subscription" hold ONLY what the person wrote; leave them empty when they did not say. Never guess an amount.
+- Skip advertisements, sellers, bots and news. Prefer the last 30 days, then 6 months; nothing older than a year.
+- Record only the public display name or handle and profile link. Never collect e-mail addresses, phone numbers or addresses. Skip anyone who seems under 18.
+- At most about 40 searches or page reads.
+
+OUTPUT: valid JSON only:
+{{"summary": "2 short sentences: what you found and where you could not look",
+  "wishes": [{{"name": "display name or handle", "platform": "site name", "url": "link to the post", "profile_url": "or empty", "country": "or empty",
+    "posted": "YYYY-MM-DD or empty", "wanted": "the product they want, one sentence", "category": "2-3 words",
+    "subscription": "monthly, yearly, one-time or the plan they asked for, else empty", "price": "amount and period as they wrote it, else empty",
+    "quote": "their words, under 40 words, or empty"}}]}}"""
 WEB_TOOLS = ["WebFetch", "WebSearch"]
 
 DEFAULT_PRODUCTS = [
@@ -146,6 +182,55 @@ def clean_leads(raw: Any, known: set[str], products: list[dict[str, str]]) -> li
             "stage": "New", "owner": "", "next_step": "", "due": "", "notes": "", "found_at": _now(), "emailed_at": "",
         })
     return out
+
+
+def _person(x: dict[str, Any]) -> str:
+    return "" if x["name"] == "Unknown" else f"{x['platform']}|{x['name']}".lower()
+
+
+def clean_wishes(raw: Any, seen_urls: set[str], people: set[str]) -> list[dict[str, Any]]:
+    """Each needs a link to the post; one entry per post and per person."""
+    seen, known, out = set(seen_urls), set(people), []
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, dict):
+            continue
+        url = post_url(x.get("url"))
+        profile = str(x.get("profile_url") or "").strip()[:500]
+        wish = {
+            "id": uuid.uuid4().hex[:12], "url": url, "profile_url": profile if profile.startswith(("https://", "http://")) else "",
+            "name": _text(x.get("name"), 80) or "Unknown", "platform": _text(x.get("platform"), 30) or "other",
+            "country": _text(x.get("country"), 40), "posted": _text(x.get("posted"), 10), "wanted": _text(x.get("wanted"), 300),
+            "category": _text(x.get("category"), 40), "subscription": _text(x.get("subscription"), 80), "price": _text(x.get("price"), 60),
+            "quote": _text(x.get("quote"), 300), "found_at": _now(), "emailed_at": "",
+        }
+        if not url or not wish["wanted"] or _same(url) in seen or _person(wish) in known:
+            continue
+        seen.add(_same(url))
+        if _person(wish):
+            known.add(_person(wish))
+        out.append(wish)
+    return out
+
+
+def render_wish_mail(wishes: list[dict[str, Any]], page_url: str = "") -> str:
+    cell = "padding:10px 8px;border-bottom:1px solid #eaecf0;vertical-align:top;font-size:13px;line-height:1.5;color:#1d2939"
+    rows = "".join(
+        f'<tr><td style="{cell};color:#667085">{n}</td>'
+        f'<td style="{cell}"><b>{_e(x["name"])}</b><br><span style="color:#667085">{_e(x.get("country") or "country not said")}</span></td>'
+        f'<td style="{cell}">{_e(x["wanted"])}' + (f'<div style="color:#667085;font-style:italic">“{_e(x["quote"])}”</div>' if x.get("quote") else "") + "</td>"
+        f'<td style="{cell}">{_e(x.get("subscription") or "not said")}</td><td style="{cell}"><b>{_e(x.get("price") or "not said")}</b></td>'
+        f'<td style="{cell}"><a href="{_e(x["url"])}">{_e(x["platform"])} ↗</a></td></tr>'
+        for n, x in enumerate(wishes, 1)
+    )
+    head = "".join(f'<th align="left" style="padding:8px;font-size:12px;color:#667085;border-bottom:2px solid #d0d5dd">{h}</th>' for h in ("#", "Person", "Product wanted", "Subscription", "Will pay", "Source"))
+    link = f'<p><a href="{_e(page_url)}">Open Sales in Team Pulse →</a></p>' if page_url.startswith(("https://", "http://")) else ""
+    return (
+        f'<!DOCTYPE html><html><body style="margin:0;padding:20px 10px;background:#eef2f6;font-family:{FONT}"><div style="max-width:900px;margin:0 auto;background:#ffffff;border-radius:10px;padding:20px">'
+        f'<h2 style="margin:0 0 4px;color:#101828">Product demand · {len(wishes)} {"person" if len(wishes) == 1 else "people"}</h2>'
+        '<p style="margin:0 0 14px;font-size:13px;color:#667085">What people say they would pay for.</p>'
+        f'<table width="100%" cellpadding="0" cellspacing="0"><tr>{head}</tr>{rows}</table>{link}'
+        '<p style="font-size:11px;color:#667085">Found by Claude in public posts and reviews. Open the post and check it before relying on it.</p></div></body></html>'
+    )
 
 
 def render_mail(leads: list[dict[str, Any]], page_url: str = "") -> str:
@@ -298,6 +383,80 @@ class SalesService:
         await self.mailer.send_message("TEST · Sales e-mail", render_mail(self.leads()[:1] or [sample], self.page_url), [to])
         return to
 
+    # ---- product demand: what people say they would pay for --------------------------------------
+    def wishes(self) -> list[dict[str, Any]]:
+        return self._list("wishes") or []
+
+    @_locked
+    def _add_wishes(self, raw: Any) -> int:
+        old, seen = self.wishes(), list((self.store.get("wish_seen") or {}).get("items") or [])
+        new = clean_wishes(raw, {_same(u) for u in seen} | {_same(x["url"]) for x in old}, {_person(x) for x in old if _person(x)})
+        if new:
+            self.store.put("wishes", {"items": (new + old)[:MAX_LEADS]})
+            self.store.put("wish_seen", {"items": (seen + [x["url"] for x in new])[-MAX_SEEN:]})
+        return len(new)
+
+    @_locked
+    def delete_wish(self, wish_id: str) -> bool:
+        items = self.wishes()
+        keep = [x for x in items if x["id"] != wish_id]
+        if len(keep) == len(items):
+            return False
+        self.store.put("wishes", {"items": keep})
+        return True
+
+    async def email_wishes(self) -> tuple[int, int]:
+        """E-mails the oldest not-yet-sent entries to the team. Returns (entries, people who got it)."""
+        picked = [x for x in reversed(self.wishes()) if not x["emailed_at"]][:WISH_MAIL_MAX]
+        if not picked:
+            raise ValueError("There is nothing new to e-mail.")
+        if not self.mail_ready():
+            raise ValueError("E-mail is not ready: the server needs a mailbox, and the Problem Radar needs at least one recipient.")
+        to = self.recipients()
+        await self.mailer.send_message(f"Product demand · {len(picked)} people would pay · {date.today().isoformat()}", render_wish_mail(picked, self.page_url), to)
+        sent = {x["id"] for x in picked}
+        with self._write:
+            items = self.wishes()
+            for x in items:
+                if x["id"] in sent:
+                    x["emailed_at"] = _now()
+            self.store.put("wishes", {"items": items})
+        return len(picked), len(to)
+
+    def start_wish_search(self, send_mail: bool, by_itself: bool = False) -> str:
+        if any(j["kind"] == "wishes" and j["status"] == "running" for j in self.jobs.values()):
+            raise ValueError("A demand search is already running.")
+        jid = self._new_job("wishes", "Product demand", list(WISH_COUNTRIES), by_itself)
+        task = asyncio.create_task(self._wish_search(jid, send_mail))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return jid
+
+    async def _wish_search(self, jid: str, send_mail: bool) -> None:
+        job = self.jobs[jid]
+        try:
+            turn = int((self.store.get("wish_turn") or {}).get("n") or 0)
+            self.store.put("wish_turn", {"n": turn + 1})
+            prompt = WISH_PROMPT.format(today=date.today().isoformat(), countries=", ".join(WISH_COUNTRIES), sources=WISH_SOURCES[turn % len(WISH_SOURCES)])
+            have = [x["url"] for x in self.wishes()[:60]]
+            if have:
+                prompt += "\n\nWE ALREADY HAVE THESE POSTS. Find other people:\n" + "\n".join(have)
+            data = self._json(await self.claude.run_custom(prompt, self._options(), timeout=1500, sem=self._searching))
+            job.update(found=self._add_wishes(data.get("wishes")), summary=_text(data.get("summary"), 500))
+            waiting = sum(1 for x in self.wishes() if not x["emailed_at"])
+            if send_mail and waiting >= WISH_MAIL:
+                try:
+                    count, people = await self.email_wishes()
+                    job["mail"] = f"E-mailed {count} entries to {people} people."
+                except Exception as exc:  # noqa: BLE001 - the entries are saved; only the e-mail failed
+                    job["mail"] = f"Not e-mailed: {str(exc)[:250]}"
+            elif send_mail:
+                job["mail"] = f"{waiting} of {WISH_MAIL} collected for the next e-mail."
+            job["status"] = "done"
+        except Exception as exc:  # noqa: BLE001
+            job.update(status="error", error=getattr(exc, "message", None) or str(exc) or "The search failed.")
+            logger.warning("Demand search failed: %s", job["error"])
+
     # ---- by itself -------------------------------------------------------------------------------
     def auto(self) -> dict[str, Any]:
         saved = self.store.get("auto") or {}
@@ -320,13 +479,14 @@ class SalesService:
             return None
         if state["last"] and now - datetime.strptime(state["last"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) < timedelta(minutes=state["minutes"]):
             return None
-        turns = [p["id"] for p in self.products()]
-        if not turns:
-            return None
-        turns.append("")
+        # every other search is for product demand, the rest go through the products in turn and then all of them
+        turns = [t for pid in [*(p["id"] for p in self.products()), ""] for t in (pid, WISH_TURN)]
         with self._write:
             self.store.put("auto", {**self.auto(), "last": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "turn": state["turn"] + 1})
-        return self.start_search(turns[state["turn"] % len(turns)], [], "", state["email"], by_itself=True)
+        turn = turns[state["turn"] % len(turns)]
+        if turn == WISH_TURN:
+            return self.start_wish_search(state["email"], by_itself=True)
+        return self.start_search(turn, [], "", state["email"], by_itself=True)
 
     async def run_forever(self) -> None:
         while True:
@@ -357,7 +517,7 @@ class SalesService:
         return new
 
     def job_list(self) -> list[dict[str, Any]]:
-        keys = ("id", "status", "auto", "title", "countries", "found", "summary", "demand", "error", "mail", "started")
+        keys = ("id", "kind", "status", "auto", "title", "countries", "found", "summary", "demand", "error", "mail", "started")
         return [{k: j[k] for k in keys} for j in sorted(self.jobs.values(), key=lambda j: j["started"], reverse=True)]
 
     def start_search(self, product_id: str, countries: list[str], note: str, send_mail: bool, by_itself: bool = False) -> str:
@@ -368,18 +528,32 @@ class SalesService:
         chosen = [c for c in COUNTRIES if c in countries] or list(COUNTRIES)
         if sum(1 for j in self.jobs.values() if j["status"] == "running") >= MAX_RUNNING:
             raise ValueError("Two searches are already running. Wait for one to finish.")
+        jid = self._new_job("leads", product["name"] if product else "All products and new demand", chosen, by_itself)
+        task = asyncio.create_task(self._search(jid, product, products, chosen, _text(note, 500), send_mail))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return jid
+
+    def _new_job(self, kind: str, title: str, countries: list[str], by_itself: bool) -> str:
         jid = uuid.uuid4().hex[:12]
         self.jobs[jid] = {
-            "id": jid, "status": "running", "auto": by_itself, "title": product["name"] if product else "All products and new demand", "countries": chosen,
+            "id": jid, "kind": kind, "status": "running", "auto": by_itself, "title": title, "countries": countries,
             "found": 0, "summary": "", "demand": [], "error": "", "mail": "", "started": _now(),
         }
         for old in sorted(self.jobs, key=lambda k: self.jobs[k]["started"])[: max(0, len(self.jobs) - 10)]:
             if self.jobs[old]["status"] != "running":
                 self.jobs.pop(old)
-        task = asyncio.create_task(self._search(jid, product, products, chosen, _text(note, 500), send_mail))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
         return jid
+
+    @staticmethod
+    def _json(answer: str) -> dict[str, Any]:
+        try:
+            data = json.loads(answer[answer.find("{"): answer.rfind("}") + 1])
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError as exc:
+            raise ClaudeCodeError("Claude's answer could not be read. Try the search again.") from exc
+        return data
 
     def _options(self) -> ClaudeAgentOptions:
         scratch = Path(tempfile.gettempdir()) / "pr-assistant-sales"
@@ -409,12 +583,7 @@ class SalesService:
             if have:
                 prompt += "\n\nWE ALREADY HAVE THESE POSTS. Find other people, not these:\n" + "\n".join(have)
             answer = await self.claude.run_custom(prompt, self._options(), timeout=1200, sem=self._searching)
-            try:
-                data = json.loads(answer[answer.find("{"): answer.rfind("}") + 1])
-                if not isinstance(data, dict):
-                    raise ValueError
-            except ValueError as exc:
-                raise ClaudeCodeError("Claude's answer could not be read. Try the search again.") from exc
+            data = self._json(answer)
             new = self._add(data.get("leads"), products)
             demand = [{"idea": _text(d.get("idea"), 200), "who": _text(d.get("who"), 200), "example_url": post_url(d.get("example_url"))}
                       for d in (data.get("demand") or []) if isinstance(d, dict) and d.get("idea")][:8]
@@ -442,5 +611,8 @@ class SalesService:
         for x in order:
             lines.append(f"- {x['name']} ({x['platform']}, {x.get('country') or '?'}) product: {x.get('product') or 'none'}; stage: {x['stage']}; owner: {x.get('owner') or 'nobody'}; "
                          f"next step: {x.get('next_step') or 'none'}; due: {x.get('due') or 'no date'}; needs: {x.get('need')}; link: {x['url']}")
+        wishes = self.wishes()
+        lines.append(f"Product demand (people who say they would pay): {len(wishes)}.")
+        lines += [f"- wants: {x['wanted']}; pays: {x['price'] or 'not said'}; plan: {x['subscription'] or 'not said'}; {x['name']} ({x['platform']}, {x['country'] or '?'}); link: {x['url']}" for x in wishes[:40]]
         text = "\n".join(lines)
         return text if len(text) <= limit else text[:limit] + "\n(cut: there are more leads on the Sales page)"
