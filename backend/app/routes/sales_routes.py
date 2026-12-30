@@ -67,7 +67,7 @@ def overview(request: Request, session: Annotated[Session, Depends(get_current_s
     svc = _svc(request)
     return {
         "products": svc.products(), "leads": svc.leads(), "wishes": svc.wishes(), "wishMailState": svc.wish_mail_state(), "jobs": svc.job_list(), "stages": list(STAGES), "countries": list(COUNTRIES),
-        "auto": svc.auto(), "mailTo": svc.recipients(), "mailReady": svc.mail_ready(), "isAdmin": is_admin(session, settings),
+        "auto": svc.auto(), "myEmail": session.user.email or "", "mailTo": svc.recipients(), "mailReady": svc.mail_ready(), "isAdmin": is_admin(session, settings),
     }
 
 
@@ -80,6 +80,15 @@ async def search(
         _admin_only(session, settings)
     try:
         return {"id": _svc(request).start_search(body.product_id, body.countries, body.note, body.email)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/replies/check", status_code=202, dependencies=[Depends(require_same_origin), Depends(rate_limit_dependency(_search_limiter, "sales-replies"))])
+async def check_replies(request: Request) -> dict[str, str]:
+    """Claude opens the posts again: who answered, and what we could say back. Nothing is posted anywhere."""
+    try:
+        return {"id": _svc(request).start_reply_check()}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -119,6 +128,24 @@ async def email_wishes(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - Microsoft's reason (for example Mail.Send not approved) is shown
         raise HTTPException(status_code=502, detail=str(exc)[:300] or "The e-mail could not be sent.") from exc
+
+
+@router.post("/wishes/{wish_id}/reply", dependencies=[Depends(require_same_origin), Depends(rate_limit_dependency(_search_limiter, "sales-reply"))])
+async def write_wish_reply(request: Request, wish_id: str) -> dict[str, str]:
+    try:
+        return {"reply": await _svc(request).write_reply(wish_id)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="That entry is not in the list.") from exc
+    except Exception as exc:  # noqa: BLE001 - Claude's own reason (for example the usage limit) is shown
+        raise HTTPException(status_code=502, detail=str(exc)[:300] or "The reply could not be written.") from exc
+
+
+@router.post("/wishes/{wish_id}/contact", dependencies=[Depends(require_same_origin)])
+def contact_wish(request: Request, wish_id: str, session: Annotated[Session, Depends(get_current_session)]) -> dict[str, Any]:
+    try:
+        return _svc(request).contact_wish(wish_id, (session.user.email or "").split("@")[0])
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="That entry is not in the list.") from exc
 
 
 @router.delete("/wishes/{wish_id}", status_code=204, dependencies=[Depends(require_same_origin)])

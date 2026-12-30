@@ -39,6 +39,19 @@ const message = (e: unknown) => (e instanceof Error ? e.message : "Something wen
 
 type Run = (action: () => Promise<unknown>, done?: string) => Promise<boolean>;
 
+const EMAIL_KEY = "sales-contact-email";
+const CLOSINGS = [
+  "If you'd like to try it, mail me at",
+  "Happy to show you how it works. You can reach me at",
+  "If that sounds useful, drop me a line at",
+  "Glad to answer questions, my mail is",
+];
+/** The reply with the contact line. The closing differs from person to person, so replies do not look copied. */
+function replyFor(x: { id: string; suggested_reply?: string }, email: string) {
+  const closing = CLOSINGS[[...x.id].reduce((n, c) => n + c.charCodeAt(0), 0) % CLOSINGS.length];
+  return email.trim() ? `${x.suggested_reply ?? ""}\n\n${closing} ${email.trim()}` : x.suggested_reply ?? "";
+}
+
 // ---- small pieces ---------------------------------------------------------------------------------
 function Avatar({ name, size = "h-9 w-9 text-sm" }: { name: string; size?: string }) {
   const clean = name.replace(/^(u\/|@)/i, "").trim();
@@ -109,7 +122,7 @@ function usePaged<T>(items: T[], size: number) {
 }
 
 /** Previous and Next along the bottom; the arrow keys do the same. */
-function Pager({ index, count, onGo, noun }: { index: number; count: number; onGo: (i: number) => void; noun: string }) {
+function Pager({ index, count, onGo, noun, extra }: { index: number; count: number; onGo: (i: number) => void; noun: string; extra?: ReactNode }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -123,7 +136,7 @@ function Pager({ index, count, onGo, noun }: { index: number; count: number; onG
   return (
     <nav aria-label="Pages" className={`${PANEL} flex shrink-0 items-center justify-between gap-3 px-3 py-2`}>
       <button className={`${BTN2} w-32`} disabled={index <= 0} onClick={() => onGo(index - 1)}><ChevronLeft size={16} aria-hidden /> Previous</button>
-      <span className="text-sm text-slate-400">{noun} <strong className="text-slate-100">{count === 0 ? 0 : index + 1}</strong> of {count}</span>
+      <span className="flex flex-wrap items-center justify-center gap-3 text-sm text-slate-400"><span>{noun} <strong className="text-slate-100">{count === 0 ? 0 : index + 1}</strong> of {count}</span>{extra}</span>
       <button className={`${BTN} w-32`} disabled={index >= count - 1} onClick={() => onGo(index + 1)}>Next <ChevronRight size={16} aria-hidden /></button>
     </nav>
   );
@@ -201,11 +214,13 @@ function LeadDrawer({ x, data, run, onClose }: { x: SalesLead; data: SalesOvervi
         {block("Expects", x.expected_product)}
         {x.quote && <blockquote className="border-l-4 border-slate-700 pl-3 text-sm italic text-slate-400">“{x.quote}”</blockquote>}
         {block("Why it fits", x.why_fit)}
+        {x.reply && block("They replied", x.reply)}
+        {block("Follow-up you could post", x.follow_up ?? "")}
         {x.suggested_reply && (
           <div className="rounded-md border border-slate-800 bg-slate-950/60 p-3">
             <div className="flex items-center justify-between">
               <p className="text-xs font-semibold text-slate-400">Reply you could post</p>
-              <button className="inline-flex items-center gap-1 text-xs text-sky-600 hover:underline" onClick={() => { navigator.clipboard?.writeText(x.suggested_reply).then(() => setCopied(true)).catch(() => {}); }}>
+              <button className="inline-flex items-center gap-1 text-xs text-sky-600 hover:underline" onClick={() => { navigator.clipboard?.writeText(replyFor(x, localStorage.getItem(EMAIL_KEY) ?? data.myEmail)).then(() => setCopied(true)).catch(() => {}); }}>
                 <Copy size={12} aria-hidden /> {copied ? "Copied" : "Copy"}
               </button>
             </div>
@@ -330,12 +345,13 @@ function Find({ data, run, goLeads }: { data: SalesOverview; run: Run; goLeads: 
               <span className="ml-auto text-xs text-slate-500">{formatWhen(j.started)}</span>
             </div>
             <p className="text-xs text-slate-500">{j.countries.join(", ")}</p>
+
             <div className="mt-2 space-y-1.5 text-sm text-slate-300">
               {j.status === "running" && <Spinner label="Claude is searching. You can leave this page; the results are saved." />}
               {j.status === "error" && <p className="text-red-300">{j.error}</p>}
               {j.status === "done" && (
                 <>
-                  <p><strong className="text-slate-100">{j.found}</strong> new {j.found === 1 ? "person" : "people"} found. {j.found > 0 && <button className="text-sky-600 hover:underline" onClick={goLeads}>View leads</button>}</p>
+                  <p><strong className="text-slate-100">{j.found}</strong> {j.kind === "replies" ? (j.found === 1 ? "reply" : "replies") : `new ${j.found === 1 ? "person" : "people"} found`}. {j.found > 0 && <button className="text-sky-600 hover:underline" onClick={goLeads}>View leads</button>}</p>
                   {j.summary && <p className="line-clamp-4 text-slate-400" title={j.summary}>{j.summary}</p>}
                   {j.mail && <p className="text-slate-400">{j.mail}</p>}
                   {j.demand.length > 0 && (
@@ -441,9 +457,16 @@ function LeadCard({ x, data, run }: { x: SalesLead; data: SalesOverview; run: Ru
   const [owner, setOwner] = useState(x.owner);
   const [step, setStep] = useState(x.next_step);
   const [notes, setNotes] = useState(x.notes);
-  const [copied, setCopied] = useState(false);
+  const [email, setEmail] = useState(() => localStorage.getItem(EMAIL_KEY) ?? data.myEmail);
   useEffect(() => { setOwner(x.owner); setStep(x.next_step); setNotes(x.notes); }, [x.owner, x.next_step, x.notes]);
   const save = (body: Parameters<typeof api.salesLeadSave>[1]) => run(() => api.salesLeadSave(x.id, body));
+  const text = x.reply ? x.follow_up ?? "" : x.suggested_reply ? replyFor(x, email) : "";
+  const send = () => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    window.open(x.url, "_blank", "noopener,noreferrer");
+    if (x.stage === "New") run(() => api.salesLeadSave(x.id, { stage: "Contacted", owner: x.owner || data.myEmail.split("@")[0] }), "Reply copied. Paste it in the post. Moved to Contacted.");
+    else if (x.reply) run(() => api.salesLeadSave(x.id, { next_step: "Check for their reply" }), "Follow-up copied. Paste it in the post.");
+  };
   return (
     <div className="grid h-full min-h-0 gap-3 overflow-y-auto lg:grid-cols-[1fr_24rem] lg:overflow-hidden">
       <article className={`${PANEL} flex min-h-0 flex-col overflow-hidden`}>
@@ -473,18 +496,26 @@ function LeadCard({ x, data, run }: { x: SalesLead; data: SalesOverview; run: Ru
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">What they need</p>
             <p className="line-clamp-3 text-lg leading-snug text-slate-100 [@media(max-height:760px)]:line-clamp-2 [@media(max-height:760px)]:text-base" title={x.need}>{x.need}</p>
           </div>
-          {x.expected_product && <p className="line-clamp-2 text-sm text-slate-300 [@media(max-height:760px)]:line-clamp-1" title={x.expected_product}><strong>Expects: </strong>{x.expected_product}</p>}
-          {x.quote && <blockquote className="line-clamp-2 border-l-4 border-sky-600 pl-3 text-sm italic text-slate-400 [@media(max-height:760px)]:line-clamp-1" title={x.quote}>“{x.quote}”</blockquote>}
-          {x.why_fit && <p className="line-clamp-2 text-sm text-slate-400 [@media(max-height:760px)]:line-clamp-1" title={x.why_fit}><strong>Why it fits: </strong>{x.why_fit}</p>}
-          {x.suggested_reply && (
+          {x.reply ? (
+            <blockquote className="line-clamp-3 rounded-md bg-emerald-950 px-3 py-2 text-sm text-emerald-300" title={x.reply}><strong>They replied: </strong>{x.reply}</blockquote>
+          ) : (
+            <>
+              {x.expected_product && <p className="line-clamp-2 text-sm text-slate-300 [@media(max-height:760px)]:line-clamp-1" title={x.expected_product}><strong>Expects: </strong>{x.expected_product}</p>}
+              {x.quote && <blockquote className="line-clamp-2 border-l-4 border-sky-600 pl-3 text-sm italic text-slate-400 [@media(max-height:760px)]:line-clamp-1" title={x.quote}>“{x.quote}”</blockquote>}
+              {x.why_fit && <p className="line-clamp-2 text-sm text-slate-400 [@media(max-height:760px)]:hidden" title={x.why_fit}><strong>Why it fits: </strong>{x.why_fit}</p>}
+            </>
+          )}
+          {text && (
             <div className="rounded-md border border-slate-800 bg-slate-950/60 px-3 py-2">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-slate-400">Reply you could post</p>
-                <button className="inline-flex items-center gap-1 text-xs text-sky-600 hover:underline" onClick={() => { navigator.clipboard?.writeText(x.suggested_reply).then(() => setCopied(true)).catch(() => {}); }}>
-                  <Copy size={12} aria-hidden /> {copied ? "Copied" : "Copy"}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-400">{x.reply ? "Follow-up you could post" : "Reply you could post"}</p>
+                {!x.reply && (
+                  <input type="email" aria-label="E-mail to put in the reply" title="Your e-mail, added at the end of the reply" placeholder="Your e-mail" value={email}
+                    onChange={(e) => { setEmail(e.target.value); localStorage.setItem(EMAIL_KEY, e.target.value); }} className={`${INPUT} !h-7 min-w-0 flex-1 !text-xs`} />
+                )}
+                <button className={`${BTN} !h-7 !px-3 !text-xs`} onClick={send}><Copy size={12} aria-hidden /> Copy and open post</button>
               </div>
-              <p className="line-clamp-3 text-sm text-slate-200 [@media(max-height:760px)]:line-clamp-2 [@media(max-height:640px)]:line-clamp-1" title={x.suggested_reply}>{x.suggested_reply}</p>
+              <p className="mt-1 line-clamp-3 text-sm text-slate-200 [@media(max-height:760px)]:line-clamp-2 [@media(max-height:640px)]:line-clamp-1" title={text}>{text}</p>
             </div>
           )}
         </div>
@@ -550,7 +581,18 @@ function Leads({ data, run }: { data: SalesOverview; run: Run }) {
 function Stages({ data, run, open }: { data: SalesOverview; run: Run; open: (id: string) => void }) {
   const [stage, setStage] = useState(data.stages[0]);
   const cols = useMedia("(min-width: 1280px)") ? 3 : 2;
-  const [box, rows] = useFit(172);
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [rows, setRows] = useState(2);
+  useEffect(() => {
+    if (!box) return;
+    // at least two rows (six people); taller screens get more. 12 is the gap between cards.
+    const measure = () => setRows(Math.max(2, Math.floor((box.clientHeight + 12) / (130 + 12))));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, [box]);
+  const checking = data.jobs.some((j) => j.kind === "replies" && j.status === "running");
   const list = data.leads.filter((x) => x.stage === stage);
   const paged = usePaged(list, rows * cols);
   const at = data.stages.indexOf(stage);
@@ -564,31 +606,31 @@ function Stages({ data, run, open }: { data: SalesOverview; run: Run; open: (id:
           const count = data.leads.filter((x) => x.stage === v).length;
           return (
             <button key={v} aria-pressed={v === stage} onClick={() => { setStage(v); paged.setPage(0); }}
-              className={`rounded-lg border px-3 py-2 text-left ${v === stage ? "border-sky-600 bg-sky-600 text-white shadow" : "border-slate-800 bg-white text-slate-200 hover:border-sky-600"}`}>
+              className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-left ${v === stage ? "border-sky-600 bg-sky-600 text-white shadow" : "border-slate-800 bg-white text-slate-200 hover:border-sky-600"}`}>
               <span className="flex items-center gap-2 text-xs font-semibold">
                 <span aria-hidden className={`h-2 w-2 rounded-full ${v === stage ? "bg-white" : STAGE_DOT[v]}`} /> <span className="truncate">{v}</span>
               </span>
-              <span className="mt-0.5 block text-2xl font-semibold leading-tight">{count}</span>
+              <span className="text-lg font-semibold leading-tight">{count}</span>
             </button>
           );
         })}
       </div>
-      <div ref={box} className="min-h-0 flex-1 overflow-hidden">
+      <div ref={setBox} className="min-h-0 flex-1 overflow-hidden">
         {list.length === 0 ? <p className="py-10 text-center text-sm text-slate-500">Nobody is at “{stage}” yet.</p> : (
-          <div className="grid auto-rows-[160px] gap-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+          <div className="grid h-full gap-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
             {paged.items.map((x) => (
-              <article key={x.id} className={`${PANEL} flex min-w-0 flex-col p-3`}>
+              <article key={x.id} className={`${PANEL} flex min-h-0 min-w-0 flex-col overflow-hidden px-3 py-2`}>
                 <button className="flex items-center gap-2 text-left" onClick={() => open(x.id)}>
                   <Avatar name={x.name} size="h-7 w-7 text-xs" />
                   <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-100 hover:text-sky-600">{x.name}</span>
                   {x.product && <span className="shrink-0 rounded-full bg-sky-950 px-2 py-0.5 text-[11px] font-semibold text-sky-300">{x.product}</span>}
                 </button>
-                <p className="mt-1.5 line-clamp-2 text-[13px] text-slate-300" title={x.need}>{x.need}</p>
-                <p className="mt-auto flex items-center justify-between gap-2 pb-2 text-xs text-slate-500">
+                <p className={`mt-1 truncate text-[13px] ${x.reply ? "font-semibold text-emerald-300" : "text-slate-300"}`} title={x.reply || x.need}>{x.reply ? `Replied: ${x.reply}` : x.need}</p>
+                <p className="mt-auto flex items-center justify-between gap-2 pb-1 text-xs text-slate-500">
                   <span className="truncate">{x.owner || "Unassigned"}</span>
                   {x.due && <Due x={x} />}
                 </p>
-                <div className="flex gap-2 border-t border-slate-800 pt-2">
+                <div className="flex shrink-0 gap-2 border-t border-slate-800 pt-1.5">
                   {back && <button aria-label={`Move ${x.name} back to ${back}`} title={`Back to ${back}`} onClick={() => move(x.id, back)} className="h-7 rounded-md border border-slate-700 px-2 text-slate-400 hover:bg-slate-950"><ChevronLeft size={14} /></button>}
                   <button onClick={() => open(x.id)} className="h-7 rounded-md border border-slate-700 px-3 text-xs font-semibold text-slate-300 hover:bg-slate-950">Details</button>
                   {forward && <button onClick={() => move(x.id, forward)} className="ml-auto inline-flex h-7 items-center gap-1 rounded-md bg-sky-950 px-3 text-xs font-semibold text-sky-600 hover:bg-sky-900">Move to {forward} <ChevronRight size={14} aria-hidden /></button>}
@@ -598,7 +640,12 @@ function Stages({ data, run, open }: { data: SalesOverview; run: Run; open: (id:
           </div>
         )}
       </div>
-      <Pager index={paged.page} count={paged.pages} onGo={paged.setPage} noun="Page" />
+      <Pager index={paged.page} count={paged.pages} onGo={paged.setPage} noun="Page" extra={
+        <button className={`${BTN2} !h-8`} disabled={checking} title="Claude opens the posts again and tells you who answered. It also runs by itself every 6 hours."
+          onClick={() => run(() => api.salesReplyCheck(), "Checking replies. It takes a few minutes.")}>
+          <MessageSquare size={14} aria-hidden /> {checking ? "Checking…" : "Check replies"}
+        </button>
+      } />
     </div>
   );
 }
@@ -639,12 +686,51 @@ function NextSteps({ data, open, goLeads }: { data: SalesOverview; open: (id: st
   );
 }
 
+/** Answer one person on the demand list: write it, post it by hand, and they move to Contacted. */
+function WishDrawer({ x, data, run, onClose }: { x: SalesWish; data: SalesOverview; run: Run; onClose: () => void }) {
+  const email = localStorage.getItem(EMAIL_KEY) ?? data.myEmail;
+  const [text, setText] = useState(x.suggested_reply ? replyFor(x, email) : "");
+  const [writing, setWriting] = useState(false);
+  const write = async () => {
+    setWriting(true);
+    await run(async () => { const { reply } = await api.salesWishReply(x.id); setText(replyFor({ id: x.id, suggested_reply: reply }, email)); });
+    setWriting(false);
+  };
+  const send = () => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    window.open(x.url, "_blank", "noopener,noreferrer");
+    run(() => api.salesWishContact(x.id), "Reply copied. Paste it in the post. Now in Contacted.").then((ok) => { if (ok) onClose(); });
+  };
+  return (
+    <Drawer
+      onClose={onClose}
+      title={<div><h2 className="truncate text-base font-semibold text-slate-100">Reply to {x.name}</h2><p className="text-xs text-slate-500">{[x.platform, x.country, x.posted].filter(Boolean).join(" · ")}</p></div>}
+      footer={
+        <>
+          <button className={BTN} disabled={!text.trim()} onClick={send}><Copy size={15} aria-hidden /> Copy and open post</button>
+          <button className={BTN2} disabled={writing} onClick={write}>{writing ? "Writing…" : text ? "Write again" : "Write reply"}</button>
+          <span className="ml-auto text-sm"><Ext href={x.url}>Open post</Ext></span>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-slate-200">{x.wanted}</p>
+        {x.quote && <blockquote className="border-l-4 border-slate-700 pl-3 text-sm italic text-slate-400">“{x.quote}”</blockquote>}
+        <textarea aria-label="Your reply" rows={10} value={text} onChange={(e) => setText(e.target.value)} placeholder="Press “Write reply”, or write your own." className={AREA} />
+        {x.contacted_at && <p className="text-xs text-emerald-300">Already contacted.</p>}
+      </div>
+    </Drawer>
+  );
+}
+
 // ---- Product demand: what people say they would pay for --------------------------------------------
 function Demand({ data, run }: { data: SalesOverview; run: Run }) {
   const [text, setText] = useState("");
   const [country, setCountry] = useState("");
   const [platform, setPlatform] = useState("");
+  const [replyId, setReplyId] = useState("");
   const all = data.wishes;
+  const replying = all.find((x) => x.id === replyId);
   const job = data.jobs.find((j) => j.kind === "wishes");
   const running = job?.status === "running";
   const mail = data.wishMailState;
@@ -722,7 +808,7 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
                   <th className="w-32 px-3 py-2.5">Subscription</th>
                   <th className="w-32 px-3 py-2.5">Will pay</th>
                   <th className="w-32 px-3 py-2.5">Source</th>
-                  <th className="w-12 px-2 py-2.5"><span className="sr-only">Remove</span></th>
+                  <th className="w-36 px-2 py-2.5"><span className="sr-only">Reply or remove</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
@@ -748,7 +834,10 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
                       <Ext href={x.url}>{x.platform}</Ext>
                       <p className="text-xs text-slate-500">{[x.posted, x.emailed_at ? "e-mailed" : ""].filter(Boolean).join(" · ")}</p>
                     </td>
-                    <td className="px-2 py-1">
+                    <td className="whitespace-nowrap px-2 py-1">
+                      <button onClick={() => setReplyId(x.id)} className={`mr-1 h-8 rounded-md px-3 text-xs font-semibold ${x.contacted_at ? "bg-emerald-950 text-emerald-300" : "bg-sky-600 text-white hover:bg-sky-500"}`}>
+                        {x.contacted_at ? "Contacted" : "Reply"}
+                      </button>
                       <button aria-label={`Remove ${x.name}`} title="Remove" onClick={() => window.confirm("Remove this entry?") && run(() => api.salesWishDelete(x.id))} className="rounded-md p-1.5 text-slate-500 hover:bg-red-950 hover:text-red-300"><Trash2 size={15} /></button>
                     </td>
                   </tr>
@@ -761,6 +850,7 @@ function Demand({ data, run }: { data: SalesOverview; run: Run }) {
           <Pager index={paged.page} count={paged.pages} onGo={paged.setPage} noun="Page" />
         </>
       )}
+      {replying && <WishDrawer key={replying.id} x={replying} data={data} run={run} onClose={() => setReplyId("")} />}
     </div>
   );
 }

@@ -207,17 +207,19 @@ export interface SalesLead {
   id: string; url: string; profile_url: string; name: string; platform: string; country: string; posted: string; need: string; expected_product: string; quote: string;
   product: string; intent: "high" | "medium" | "low"; why_fit: string; suggested_reply: string; stage: string; owner: string; next_step: string; due: string; notes: string;
   found_at: string; emailed_at: string;
+  contacted_at?: string; checked_at?: string; reply?: string; follow_up?: string;
 }
 export interface SalesAuto { on: boolean; email: boolean; minutes: number; last: string }
 export interface SalesWish {
   id: string; url: string; profile_url: string; name: string; platform: string; country: string; posted: string; wanted: string; category: string;
   subscription: string; price: string; quote: string; found_at: string; emailed_at: string;
+  suggested_reply?: string; contacted_at?: string;
 }
 export interface SalesJob {
-  kind: "leads" | "wishes"; auto: boolean; id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
+  kind: "leads" | "wishes" | "replies"; auto: boolean; id: string; status: "running" | "done" | "error"; title: string; countries: string[]; found: number; summary: string;
   demand: { idea: string; who: string; example_url: string }[]; error: string; mail: string; started: string;
 }
-export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean; auto: SalesAuto; wishes: SalesWish[]; wishMailState: { last: string; note: string } }
+export interface SalesOverview { products: SalesProduct[]; leads: SalesLead[]; jobs: SalesJob[]; stages: string[]; countries: string[]; mailTo: string[]; mailReady: boolean; isAdmin: boolean; myEmail: string; auto: SalesAuto; wishes: SalesWish[]; wishMailState: { last: string; note: string } }
 
 // ---- GIT SHIELD: every GitHub repository the monitoring token can reach. Nothing is shown until the owner allows it.
 export type GsAccess = "owner" | "approved" | "pending" | "denied" | "none";
@@ -316,7 +318,10 @@ export const api = {
     request<{ id: string }>("/api/sales/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   salesWishSearch: () => request<{ id: string }>("/api/sales/wishes/search", { method: "POST" }),
   salesWishEmail: () => request<{ entries: number; sentTo: number }>("/api/sales/wishes/email", { method: "POST" }),
+  salesWishReply: (id: string) => request<{ reply: string }>(`/api/sales/wishes/${encodeURIComponent(id)}/reply`, { method: "POST" }),
+  salesWishContact: (id: string) => request<SalesLead>(`/api/sales/wishes/${encodeURIComponent(id)}/contact`, { method: "POST" }),
   salesWishDelete: (id: string) => request<void>(`/api/sales/wishes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  salesReplyCheck: () => request<{ id: string }>("/api/sales/replies/check", { method: "POST" }),
   salesTestMail: () => request<{ sentTo: string }>("/api/sales/test-mail", { method: "POST" }),
   salesAutoSave: (body: { on: boolean; minutes: number; email: boolean }) =>
     request<SalesAuto>("/api/sales/auto", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),

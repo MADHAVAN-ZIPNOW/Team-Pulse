@@ -150,3 +150,43 @@ def test_hacker_news_cannot_crowd_out_the_other_sites():
     hn = [{**LEAD, "url": f"https://news.ycombinator.com/item?id={n}"} for n in range(5)]
     got = clean_leads([*hn, LEAD], set(), DEFAULT_PRODUCTS)
     assert [x["url"] for x in got] == [hn[0]["url"], hn[1]["url"], LEAD["url"]]
+
+
+def test_contacting_notes_the_date_and_a_reply_brings_a_follow_up(tmp_path):
+    mail = Mail()
+    claude = Claude({"leads": [LEAD, {**LEAD, "name": "u/kim", "url": "https://www.reddit.com/r/Teachers/comments/def/y/"}]})
+    svc = SalesService(claude, "", FileStore(tmp_path), mail)
+    search(svc, send_mail=False)
+    first, second = (x["id"] for x in svc.leads())
+    lead = svc.update_lead(first, {"stage": "Contacted"})
+    assert lead["contacted_at"] and lead["next_step"] == "Check for their reply" and lead["due"]
+    claude.answer = {"posts": [
+        {"id": first, "ours_found": True, "their_reply": "Does it work on Android?", "follow_up": "Yes, there is an Android app."},
+        {"id": second, "ours_found": True, "their_reply": ""},  # we answered it by hand: it moves by itself
+        {"id": "made-up", "their_reply": "x"},
+    ]}
+
+    async def check():
+        jid = svc.start_reply_check()
+        await asyncio.gather(*svc.tasks)
+        return svc.jobs[jid]
+
+    job = asyncio.run(check())
+    leads = {x["id"]: x for x in svc.leads()}
+    assert job["status"] == "done" and job["found"] == 1 and len(mail.sent) == 1
+    assert leads[first]["follow_up"] and leads[first]["next_step"] == "Answer their reply"
+    assert leads[second]["stage"] == "Contacted" and not leads[second]["reply"]
+    assert asyncio.run(check())["found"] == 0 and len(mail.sent) == 1  # the same reply is told only once
+
+
+def test_contacting_someone_from_product_demand_makes_them_a_contacted_lead(tmp_path):
+    svc = SalesService(Claude({"suggested_reply": "Try a shared calendar first. We can build the rest."}), "", FileStore(tmp_path))
+    ms = [{"name": f"m{i}", "platform": "forum", "url": f"https://techcommunity.microsoft.com/t/{i}", "wanted": "a rota app"} for i in range(5)]
+    svc._add_wishes([*ms, {"name": "jo", "platform": "shopify", "url": "https://community.shopify.com/t/x/1", "wanted": "a booking app"}])
+    assert len(svc.wishes()) == 3  # two from Microsoft at most, so other sites are not crowded out
+    wish = next(x for x in svc.wishes() if x["name"] == "jo")
+    assert asyncio.run(svc.write_reply(wish["id"])).startswith("Try a shared")
+    lead = svc.contact_wish(wish["id"], "sam")
+    assert lead["stage"] == "Contacted" and lead["owner"] == "sam" and lead["suggested_reply"] and svc.leads()[0]["id"] == lead["id"]
+    svc.contact_wish(wish["id"], "sam")
+    assert len(svc.leads()) == 1 and next(x for x in svc.wishes() if x["name"] == "jo")["contacted_at"]
