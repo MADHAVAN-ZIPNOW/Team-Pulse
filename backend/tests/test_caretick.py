@@ -25,8 +25,9 @@ class FakeClaude(ClaudeCodeService):
         self.answers, self.calls = list(answers), []
 
     async def _run_inner(self, prompt, options, usage_sink, progress=None):
-        photo = next(Path(options.cwd).glob("chart.*"))
-        self.calls.append((options, photo, photo.read_bytes()))
+        photo = next(Path(options.cwd).glob("chart.*"), None)
+        self.prompt = prompt
+        self.calls.append((options, photo, photo.read_bytes() if photo else b""))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -100,3 +101,17 @@ def test_caretick_is_never_given_a_token():
     assert client.post("/api/pool/limit", headers=headers).status_code == 403
     assert client.post("/api/pool/scan", json={}, headers=headers).status_code == 422  # what testSetup relies on
     assert client.post("/api/pool/scan", json={}, headers={"X-App-Key": "x" * 32}).status_code == 401
+
+
+def test_chat_searches_the_web_and_sees_the_saved_entries_only_for_caretick():
+    usage, claude, client = make("You saved 2 sheets.")
+    body = {"question": "How many sheets today?", "activity": "Room 208 on 2027-01-02: 3 incomplete",
+            "history": [{"question": "hi", "answer": "Hello"}], "name": "Priya"}
+    assert client.post("/api/pool/chat", json=body, headers={"X-App-Key": KIDS}).status_code == 403
+    reply = client.post("/api/pool/chat", json=body, headers={"X-App-Key": CARE})
+    assert reply.json() == {"ok": True, "answer": "You saved 2 sheets."}
+    options = claude.calls[0][0]
+    assert options.tools == ["WebSearch"] and "WebSearch" not in options.disallowed_tools and "WebFetch" in options.disallowed_tools
+    assert "Room 208" in claude.prompt and "How many sheets today?" in claude.prompt and "You: Hello" in claude.prompt
+    assert usage.events[-1]["app"] == "caretick"
+    assert "name is Priya" in claude.prompt and "Tamil" in claude.prompt and options.model == caretick_routes.CHAT_MODEL
