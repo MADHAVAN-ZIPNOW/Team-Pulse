@@ -25,7 +25,7 @@ class FakeClaude(ClaudeCodeService):
         self.answers, self.calls = list(answers), []
 
     async def _run_inner(self, prompt, options, usage_sink, progress=None):
-        photo = next(Path(options.cwd).glob("chart.*"), None)
+        photo = next((f for f in Path(options.cwd).glob("*") if f.suffix in (".jpg", ".png")), None)
         self.prompt = prompt
         self.calls.append((options, photo, photo.read_bytes() if photo else b""))
         answer = self.answers.pop(0)
@@ -127,3 +127,21 @@ def test_the_phone_key_can_only_chat_and_has_a_daily_limit(monkeypatch):
     assert client.post("/api/pool/chat", json={"question": "hi"}, headers=headers).status_code == 200
     assert client.post("/api/pool/chat", json={"question": "hi"}, headers=headers).status_code == 429
     assert usage.events[-1]["app"] == "caretick" and claude.calls[0][0].thinking == {"type": "disabled"}
+
+
+PAGE = {"image": PHOTO, "forms": ["Operation Notes", "Pain score"]}
+
+
+def page_answer(**changes):
+    return json.dumps({"form": "operation  notes", "empty_fields": [], "nurse_sign": "not_asked", "doctor_sign": "signed",
+                       "room": "208", "date": "2026-12-30", "patient": "A", "summary": "s", "readable": True, **changes})
+
+
+def test_a_page_is_named_after_the_sheet_and_judged():
+    usage, claude, client = make(page_answer(), page_answer(form="New Consent", nurse_sign="maybe"))
+    assert client.post("/api/pool/page", json=PAGE, headers={"X-App-Key": KIDS}).status_code == 403
+    first = client.post("/api/pool/page", json=PAGE, headers={"X-App-Key": CARE}).json()
+    assert first["form"] == "Operation Notes" and first["readable"] and first["doctorSign"] == "signed"
+    assert not claude.calls[0][1].exists() and usage.events[-1]["app"] == "caretick"
+    second = client.post("/api/pool/page", json=PAGE, headers={"X-App-Key": CARE}).json()
+    assert second["form"] == "New Consent" and second["readable"] is False
