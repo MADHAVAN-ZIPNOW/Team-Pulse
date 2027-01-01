@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.routes import caretick_routes, pool_routes
 from app.services.claude_usage import ClaudeUsage
 
-CARE, KIDS = "c" * 32, "k" * 32
+CARE, KIDS, PHONE = "c" * 32, "k" * 32, "p" * 32
 TOKENS = {"Abi": "sk-ant-" + "a" * 30, "Mon": "sk-ant-" + "m" * 30}
 PHOTO = base64.b64encode(b"\xff\xd8" + b"x" * 200).decode()
 BODY = {"image": PHOTO, "documents": ["Consent form", "Case sheet"]}
@@ -47,7 +47,7 @@ def make(*answers):
         return True
 
     app.state.claude_usage, app.state.claude, app.state.switcher = usage, claude, SimpleNamespace(switch_away=switch_away)
-    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(pool_apps=(("caretick", "CareTick", CARE), ("kids", "Happy Pages", KIDS)))
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(pool_apps=(("caretick", "CareTick", CARE), ("carechat", "CareTick chat", PHONE), ("kids", "Happy Pages", KIDS)))
     return usage, claude, TestClient(app)
 
 
@@ -115,3 +115,15 @@ def test_chat_searches_the_web_and_sees_the_saved_entries_only_for_caretick():
     assert "Room 208" in claude.prompt and "How many sheets today?" in claude.prompt and "You: Hello" in claude.prompt
     assert usage.events[-1]["app"] == "caretick"
     assert "name is Priya" in claude.prompt and "Tamil" in claude.prompt and options.model == caretick_routes.CHAT_MODEL
+
+
+def test_the_phone_key_can_only_chat_and_has_a_daily_limit(monkeypatch):
+    usage, claude, client = make("Hello.", "Hello again.")
+    monkeypatch.setattr(caretick_routes, "CHATS_A_DAY", 1)
+    caretick_routes._chats.clear()
+    headers = {"X-App-Key": PHONE}
+    assert client.get("/api/pool/token", headers=headers).status_code == 403
+    assert client.post("/api/pool/scan", json=BODY, headers=headers).status_code == 403
+    assert client.post("/api/pool/chat", json={"question": "hi"}, headers=headers).status_code == 200
+    assert client.post("/api/pool/chat", json={"question": "hi"}, headers=headers).status_code == 429
+    assert usage.events[-1]["app"] == "caretick" and claude.calls[0][0].thinking == {"type": "disabled"}

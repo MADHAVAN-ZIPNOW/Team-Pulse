@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/pool", tags=["claude-pool"])
 
 APP_ID = "caretick"
+CHAT_ID = "carechat"  # the key inside the phone app: it may only chat, and only so often
+CHATS_A_DAY = 300
+_chats: dict[str, int] = {}  # date -> chats made with the phone key
 MODEL = os.getenv("CARETICK_MODEL", "claude-opus-5-6")
 TIMEOUT = 75  # the phone gives up after 90 seconds
 STATUSES = ("complete", "incomplete", "doctor_sign", "na", "unclear")
@@ -184,6 +187,8 @@ async def _answer(request: Request, folder: Path, prompt: str, token: str) -> st
     options = ClaudeAgentOptions(
         model=CHAT_MODEL,
         cwd=str(folder),
+        system_prompt="You answer briefly and quickly.",
+        thinking={"type": "disabled"},  # someone is waiting to hear the answer
         tools=["WebSearch"],  # no page fetching and no files, so nothing on a web page can send the entries anywhere
         allowed_tools=["WebSearch"],
         disallowed_tools=[t for t in BLOCKED_TOOLS if t != "WebSearch"],
@@ -198,9 +203,15 @@ async def _answer(request: Request, folder: Path, prompt: str, token: str) -> st
 
 @router.post("/chat")
 async def chat(request: Request, body: ChatIn, who: Annotated[tuple[str, str], Depends(_app)]) -> dict[str, Any]:
-    if who[0] != APP_ID:
+    if who[0] not in (APP_ID, CHAT_ID):
         raise HTTPException(status_code=403, detail="This app cannot use this chat.")
-    _usage(request).seen_app(*who)
+    if who[0] == CHAT_ID:
+        today = datetime.now(timezone.utc).date().isoformat()
+        if _chats.get(today, 0) >= CHATS_A_DAY:
+            raise HTTPException(status_code=429, detail="The chat has reached today's limit.")
+        _chats.clear() if today not in _chats else None
+        _chats[today] = _chats.get(today, 0) + 1
+    _usage(request).seen_app(APP_ID, "CareTick")
     prompt = _chat_prompt(body)
     with tempfile.TemporaryDirectory(prefix="caretick-", ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp).resolve()

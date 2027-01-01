@@ -30,7 +30,7 @@ def _app(settings: Annotated[Settings, Depends(get_settings)], x_app_key: Annota
     raise HTTPException(status_code=401, detail="Unknown app key.")
 
 
-SERVER_ONLY = {"caretick"}  # these send their work to Team Pulse and are never given a token
+SERVER_ONLY = {"caretick", "carechat"}  # these send their work to Team Pulse and are never given a token
 
 
 def _borrower(who: Annotated[tuple[str, str], Depends(_app)]) -> tuple[str, str]:
