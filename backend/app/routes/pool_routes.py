@@ -30,6 +30,16 @@ def _app(settings: Annotated[Settings, Depends(get_settings)], x_app_key: Annota
     raise HTTPException(status_code=401, detail="Unknown app key.")
 
 
+SERVER_ONLY = {"caretick"}  # these send their work to Team Pulse and are never given a token
+
+
+def _borrower(who: Annotated[tuple[str, str], Depends(_app)]) -> tuple[str, str]:
+    """An app that may be handed a shared account's token."""
+    if who[0] in SERVER_ONLY:
+        raise HTTPException(status_code=403, detail="This app cannot borrow a token.")
+    return who
+
+
 class UsageIn(BaseModel):
     ok: bool = True
     input: int = Field(0, ge=0, le=50_000_000)
@@ -49,7 +59,7 @@ def _usage(request: Request) -> ClaudeUsage:
 
 
 @router.get("/token")
-async def token(request: Request, who: Annotated[tuple[str, str], Depends(_app)]) -> dict[str, str]:
+async def token(request: Request, who: Annotated[tuple[str, str], Depends(_borrower)]) -> dict[str, str]:
     """The shared account to use right now (it changes as accounts fill up, so ask again for each job or every few minutes).
     Empty token = no shared accounts are set; the app then uses its own server login."""
     u = _usage(request)
@@ -69,7 +79,7 @@ async def usage(request: Request, body: UsageIn, who: Annotated[tuple[str, str],
 
 
 @router.post("/limit")
-async def limit(request: Request, who: Annotated[tuple[str, str], Depends(_app)], label: str = "") -> dict[str, Any]:
+async def limit(request: Request, who: Annotated[tuple[str, str], Depends(_borrower)], label: str = "") -> dict[str, Any]:
     """The app met "usage limit" on `label`: move everyone to the best other account, and return the one to use now."""
     u = _usage(request)
     sw = getattr(request.app.state, "switcher", None)

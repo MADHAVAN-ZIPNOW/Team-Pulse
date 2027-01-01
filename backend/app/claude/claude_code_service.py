@@ -428,13 +428,15 @@ class ClaudeCodeService:
                     shutil.rmtree(config_dir, ignore_errors=True)
 
     async def run_custom(
-        self, prompt: str, options: ClaudeAgentOptions, timeout: int = MAX_RUNTIME_SECONDS, sem: asyncio.Semaphore | None = None
+        self, prompt: str, options: ClaudeAgentOptions, timeout: int = MAX_RUNTIME_SECONDS, sem: asyncio.Semaphore | None = None,
+        app: tuple[str, str] | None = None,
     ) -> str:
-        """Run Claude with caller-built options (used by background jobs such as Google Trends)."""
-        feature = _feature_name(sys._getframe(1).f_globals.get("__name__", ""))
+        """Run Claude with caller-built options (used by background jobs such as Google Trends).
+        ``app`` is (id, name) when the work is for another app, so the usage is counted under that app."""
+        feature = app[1] if app else _feature_name(sys._getframe(1).f_globals.get("__name__", ""))
         async with sem or self._sem:
             try:
-                return await asyncio.wait_for(self._run(prompt, options, None, feature), timeout=timeout)
+                return await asyncio.wait_for(self._run(prompt, options, None, feature, app_id=app[0] if app else ""), timeout=timeout)
             except asyncio.TimeoutError as exc:
                 raise ClaudeCodeError("Claude Code took too long to answer.") from exc
             except ClaudeCodeError:
@@ -446,7 +448,7 @@ class ClaudeCodeService:
                 logger.exception("Unexpected Claude Code failure")
                 raise ClaudeCodeError("Claude Code failed unexpectedly. Check the backend logs.") from exc
 
-    async def _run(self, prompt: str, options: ClaudeAgentOptions, usage_sink: dict | None = None, feature: str = "App", progress: Any = None) -> str:
+    async def _run(self, prompt: str, options: ClaudeAgentOptions, usage_sink: dict | None = None, feature: str = "App", progress: Any = None, app_id: str = "") -> str:
         """Run one Claude call and report it (who, what feature, tokens, cost, time, failure) to the usage dashboard."""
         sink: dict = usage_sink if usage_sink is not None else {}
         started, ok, err = time.monotonic(), False, ""
@@ -468,7 +470,7 @@ class ClaudeCodeService:
                     env = getattr(options, "env", None) or {}
                     self.on_event({
                         "token": env.get("CLAUDE_CODE_OAUTH_TOKEN") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"),
-                        "feature": feature, "model": getattr(options, "model", None), "ok": ok, "error": err, "latency": time.monotonic() - started,
+                        "feature": feature, "app": app_id, "model": getattr(options, "model", None), "ok": ok, "error": err, "latency": time.monotonic() - started,
                         "input": sink.get("input", 0), "output": sink.get("output", 0), "cost": sink.get("cost", 0.0),
                     })
                 except Exception:  # noqa: BLE001 - never let bookkeeping break an answer
