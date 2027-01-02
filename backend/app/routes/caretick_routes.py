@@ -256,8 +256,10 @@ def _page_prompt(file: Path, forms: list[str]) -> str:
         "the page, as YYYY-MM-DD, else empty (Indian dates are day/month/year). patient: the patient's name, else empty.",
         "5. summary: the main clinical facts written on the page in at most 60 words, without address or phone numbers.",
         "6. readable: false if the photo is too blurred, dark or cut off to judge the fields and signatures reliably.",
+        "7. box: where the sheet of paper is in the photo, as [left, top, right, bottom], each a fraction of the width or height "
+        "from 0 to 1, so the table or floor around it can be cut away. If the paper fills the photo give [0, 0, 1, 1].",
         'Answer with JSON only: {"form": "", "empty_fields": [], "nurse_sign": "", "doctor_sign": "", "room": "", "date": "", '
-        '"patient": "", "summary": "", "readable": true}',
+        '"patient": "", "summary": "", "readable": true, "box": [0, 0, 1, 1]}',
     ])
 
 
@@ -272,6 +274,10 @@ def parse_page(answer: str, forms: list[str]) -> dict[str, Any]:
     empty = data.get("empty_fields")
     nurse, doctor = data.get("nurse_sign"), data.get("doctor_sign")
     date = str(data.get("date") or "")
+    box = data.get("box")
+    if not (isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) and 0 <= v <= 1 for v in box)
+            and box[0] < box[2] and box[1] < box[3]):
+        box = None
     return {
         "ok": True,
         "form": known.get(form.lower(), form),
@@ -284,6 +290,7 @@ def parse_page(answer: str, forms: list[str]) -> dict[str, Any]:
         "date": date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "",
         "patient": str(data.get("patient") or "")[:80],
         "summary": str(data.get("summary") or "")[:600],
+        "box": box,
     }
 
 
